@@ -77,8 +77,11 @@ are never taken from the client.
   the MCP server. Action payloads cite issues by key with summary, owner
   and browse link — never a synthetic id.
 - `rovo:mcp` — the same 5 actions as MCP tools, with `app.rovo` metadata.
-- `scheduledTrigger` (daily) — writes a readiness snapshot per configured
-  project + version into Forge Storage.
+- `scheduledTrigger` (daily) — writes a readiness snapshot per version
+  that has snapshots enabled. A version gets daily snapshots once
+  someone takes one snapshot from the dashboard ("Snapshot now") or
+  loads the demo release; merely viewing a version does not enable
+  them, so a read never creates persistent state.
 
 ## Try it in 60 seconds (judges / testers)
 
@@ -89,7 +92,8 @@ are never taken from the client.
 3. Click **Load demo release (version 2.4)** and confirm. It creates
    version 2.4 and 14 issues in mixed states. The dashboard scores
    **58 (No-go)**.
-4. In Jira, resolve the `DEMO-1` blocker (move it to Done), reopen
+4. In Jira, resolve the blocker named in the R1 row of the risk table
+   (on a fresh project this is `DEMO-1`) — move it to Done — reopen
    ShipCheck, and watch the score move to **87 (Ship)**.
 5. Sign a GO decision, check the decision history, and click
    **Remove demo data** to delete exactly what was seeded.
@@ -119,7 +123,8 @@ environment versions, test results, and what is still blocked.
 ## Tests
 
 ```bash
-npm test   # node --test: 13 unit tests for the scoring engine + seeder
+npm test   # node --test: 21 unit tests for the scoring engine + seeder
+           # + storage/seeder/trigger behaviour (mocked Forge runtime)
 ```
 
 The scorer is pure and deterministic (same inputs → byte-identical
@@ -131,6 +136,9 @@ and that fixing the flagship blocker moves it to 87.
 ```
 manifest.yml            Forge modules, scopes, app.rovo metadata
 src/
+  appInfo.js            GENERATED build/environment marker (version +
+                        environment, written by scripts/write-app-info.mjs
+                        before each deploy — never hand-edit)
   scoring.js            Pure deterministic scoring engine (R1–R8)
   jira.js               Jira REST client (asApp reads and writes on the
                         admin-granted install scopes; seeder writes)
@@ -145,7 +153,9 @@ src/
     index.jsx           Project-page dashboard (UI Kit)
     issue-panel.jsx     Per-issue risk panel (UI Kit)
 prompts/prompt.md       Rovo agent prompt
+scripts/write-app-info.mjs  Generates src/appInfo.js from package.json
 test/scoring.test.js    Scoring engine + seeder tests
+test/storage-seeder.test.js  Storage + seeder tests (mocked Forge runtime)
 ```
 
 ## License

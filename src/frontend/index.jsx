@@ -87,7 +87,7 @@ function TwgSection({ readiness }) {
             const ctx = enr.byKey[key] || { teams: [], goals: [] };
             return (
               <ListItem key={key}>
-                <Text>{key} — team: {ctx.teams.length ? ctx.teams.join(', ') : 'unknown'} · goals: {ctx.goals.length ? ctx.goals.map((g) => g.name).join(', ') : 'none linked'}</Text>
+                <Text>{key} — team: {ctx.teams.length ? ctx.teams.join(', ') : (ctx.assignee ? 'unknown' : 'no assignee')} · goals: {ctx.goals.length ? ctx.goals.map((g) => g.name).join(', ') : 'none linked'}</Text>
               </ListItem>
             );
           })}
@@ -109,6 +109,7 @@ function App() {
   const [snapshots, setSnapshots] = useState([]);
   const [config, setConfig] = useState(null);
   const [seedStatus, setSeedStatus] = useState(null);
+  const [appInfo, setAppInfo] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [message, setMessage] = useState(null);
@@ -128,6 +129,13 @@ function App() {
       setStaleDays(String(cfg.staleDays ?? 14));
       const seed = await invoke('getSeedStatus', { projectKey });
       setSeedStatus(seed);
+      // Build/environment marker (Gate 4 round 2, C1): which installation
+      // serves this page. A missing resolver (older deployment) must not
+      // break the dashboard — the marker just stays hidden.
+      try {
+        const info = await invoke('getAppInfo', {});
+        setAppInfo(info);
+      } catch (e) { /* older deployment without the marker */ }
       const pick = (cfg.selectedVersionId && vs.some((v) => v.id === cfg.selectedVersionId))
         ? cfg.selectedVersionId
         : (vs.find((v) => !v.released) || vs[0] || null)?.id;
@@ -194,25 +202,33 @@ function App() {
   async function seed() {
     setMessage(null);
     setConfirmSeed(false);
-    const res = await invoke('seedDemo', { projectKey });
-    if (res.ok) {
-      setMessage(res.note);
-      await loadVersions();
-    } else {
-      setError(res.error);
+    let res;
+    try {
+      res = await invoke('seedDemo', { projectKey });
+    } catch (e) {
+      res = { ok: false, error: `Could not load the demo release: ${e.message || e}` };
     }
+    // Always re-fetch seed status after the attempt, success or failure —
+    // the old code only refreshed on success, so Load stayed locked on
+    // stale state after a failed attempt (Gate 4 round 2, I-A). Refresh
+    // first (loadVersions clears the error banner), then report the outcome.
+    await loadVersions();
+    if (res.ok) setMessage(res.note);
+    else setError(res.error);
   }
 
   async function removeSeed() {
     setMessage(null);
     setConfirmRemove(false);
-    const res = await invoke('removeDemo', { projectKey });
-    if (res.ok) {
-      setMessage(res.note);
-      await loadVersions();
-    } else {
-      setError(res.error);
+    let res;
+    try {
+      res = await invoke('removeDemo', { projectKey });
+    } catch (e) {
+      res = { ok: false, error: `Could not remove the demo data: ${e.message || e}` };
     }
+    await loadVersions();
+    if (res.ok) setMessage(res.note);
+    else setError(res.error);
   }
 
   if (!context) return (<Box><Spinner size="large" /></Box>);
@@ -249,19 +265,26 @@ function App() {
       <ScoreHeader readiness={readiness} />
       <RiskTable readiness={readiness} />
       <TwgSection readiness={readiness} />
-      {snapshots.length > 0 && (
-        <Box>
-          <Heading size="medium">Readiness trend (daily snapshots)</Heading>
+      {/* The trend section always renders, even with zero snapshots: the
+          "Snapshot now" button is the only way to take the FIRST snapshot
+          from the UI, and gating the whole section on snapshots.length > 0
+          made get-trend unanswerable in a single judge session (Gate 4
+          round 2, I-B). */}
+      <Box>
+        <Heading size="medium">Readiness trend (daily snapshots)</Heading>
+        {snapshots.length > 0 ? (
           <List>
             {snapshots.slice(-14).map((s) => (
               <ListItem key={s.date}><Text>{s.date}: {s.score} ({s.band}) — {s.issueCount} issues</Text></ListItem>
             ))}
           </List>
-          <Button appearance="subtle" onClick={async () => { await invoke('takeSnapshot', { projectKey, versionId: selectedVersionId }); await refresh(); }}>
-            Snapshot now
-          </Button>
-        </Box>
-      )}
+        ) : (
+          <Text>No snapshots yet — take one now to start the trend. Taking a snapshot also enables daily snapshots for this version.</Text>
+        )}
+        <Button appearance="subtle" onClick={async () => { await invoke('takeSnapshot', { projectKey, versionId: selectedVersionId }); await refresh(); }}>
+          Snapshot now
+        </Button>
+      </Box>
       {checklist && (
         <Box>
           <Heading size="medium">Deployment checklist</Heading>
@@ -338,7 +361,12 @@ function App() {
         </Inline>
         <Text>The demo release scores 58 (No-go). Resolve the flagship blocker in Jira, come back, and watch the score move to 87 (Ship).</Text>
       </Box>
-      <Text>ShipCheck reads live Jira data with the permissions granted when the app was installed — the project&apos;s shared scope, not each viewer&apos;s personal permissions. It never invents evidence: where data cannot be assessed, it says so instead of showing green. No data leaves Atlassian.</Text>
+      {/* Build/environment marker (Gate 4 round 2, C1): which installation
+          serves this page — "dev v4.1.0" vs "production v3.1.0". Two
+          installations on one site read different storage, so the marker
+          is what tells a tester the panel and the dashboard are the same
+          app — or that they are not. */}
+      <Text>{appInfo ? `ShipCheck ${appInfo.environment === 'development' ? 'dev' : 'production'} v${appInfo.version} — ` : ''}ShipCheck reads live Jira data with the permissions granted when the app was installed — the project&apos;s shared scope, not each viewer&apos;s personal permissions. It never invents evidence: where data cannot be assessed, it says so instead of showing green. No data leaves Atlassian.</Text>
       <Link href="https://developer.atlassian.com/platform/forge/">Built on Forge for Codegeist 2026</Link>
     </Stack>
   );

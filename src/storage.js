@@ -52,9 +52,14 @@ export async function getChecklist(projectKey, versionId) {
   const config = await getConfig(projectKey);
   const saved = await storage.get(checklistKey(projectKey, versionId));
   if (saved) return saved;
-  const fresh = defaultChecklist(config.checklistTemplate);
-  await storage.set(checklistKey(projectKey, versionId), fresh);
-  return fresh;
+  // READ-ONLY: return the default WITHOUT storing it. The old code stored
+  // the fresh default on read, so a read from the wrong storage namespace
+  // (two installations of one app on one site — Gate 4 round 2, C1)
+  // persisted a phantom 0/4 checklist that permanently scored the version
+  // −12 in that installation. Scoring is unchanged (an unstored checklist
+  // still counts its unchecked items); only the phantom persistence is gone.
+  // Only setChecklist (seeder, checklist toggle) writes.
+  return defaultChecklist(config.checklistTemplate);
 }
 
 export async function setChecklist(projectKey, versionId, items) {

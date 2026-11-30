@@ -13,9 +13,19 @@ import { enrichIssues } from './twg.js';
 import {
   getChecklist, getConfig, getSeedRecord, listDecisions, listSnapshots,
   listSnapshotTargets, recordDecision, registerSnapshotTarget, saveConfig,
-  saveSnapshot, setChecklist,
+  saveSnapshot, setChecklist, unregisterSnapshotTarget,
 } from './storage.js';
 import { removeDemoRelease, seedDemoRelease } from './seeder.js';
+import { APP_ENVIRONMENT, APP_VERSION } from './appInfo.js';
+
+// Bound a promise by ms; on timeout the promise keeps running in the
+// background but its result is discarded — the score must never wait on
+// Teamwork Graph (Gate 4 round 2, N-g).
+export function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); });
+  return Promise.race([promise.finally(() => clearTimeout(timer)), timeout]);
+}
 
 // Shared core: resolve the version, read live Jira scope, score it.
 // All Jira calls run as the app (asApp) — see jira.js header for why
@@ -42,7 +52,14 @@ export async function computeReadiness(caller, projectKey, versionRef, { cloudId
     const flaggedKeys = new Set(firstPass.checks.filter((c) => c.count > 0 && c.id !== 'R8').flatMap((c) => c.issues));
     const flaggedIssues = issues.filter((i) => flaggedKeys.has(i.key));
     try {
-      enrichment = await enrichIssues(flaggedIssues, cloudId);
+      // The score does not depend on the graph, so the enrichment gets an
+      // overall deadline (10s): on timeout the score still renders and
+      // TWG degrades to unavailable (Gate 4 round 2, N-g).
+      enrichment = await withTimeout(
+        enrichIssues(flaggedIssues, cloudId),
+        10_000,
+        'Teamwork Graph enrichment timed out after 10s',
+      );
       twgUnknowns = enrichment.notes.map((message) => ({ check: 'R8', message }));
     } catch (e) {
       enrichment = { byKey: {}, status: 'unavailable', notes: [`Teamwork Graph enrichment failed: ${e.message}`] };
@@ -50,7 +67,11 @@ export async function computeReadiness(caller, projectKey, versionRef, { cloudId
     }
   }
   const result = scoreReadiness({ issues, config, checklist, version, twgUnknowns, now });
-  await registerSnapshotTarget(projectKey, version.id);
+  // NOTE: no registerSnapshotTarget here. Registering a daily target from
+  // a read path is a write-on-read (same class of bug as the phantom
+  // checklist, C1): merely viewing a version must not create persistent
+  // state. Targets are registered only by explicit actions — takeSnapshot
+  // and seedDemoRelease (Gate 4 round 2).
   return {
     ...result,
     projectKey,
@@ -73,6 +94,12 @@ function ctxOf(req) {
 // "out_namespaceObject is not a constructor" on every invocation.
 // makeResolver (a named export) is the v2 API and works.
 export const handler = makeResolver({
+  // Build/environment marker (Gate 4 round 2, C1): the footer shows which
+  // installation serves the page, so two installations on one site can
+  // never again be mistaken for one. Values come from src/appInfo.js,
+  // generated from package.json at deploy time — never hardcoded here.
+  getAppInfo: async () => ({ version: APP_VERSION, environment: APP_ENVIRONMENT }),
+
   getVersions: async ({ payload }) => {
     const versions = await listVersions(asApp(), payload.projectKey);
     return versions.map((v) => ({ id: String(v.id), name: v.name, released: !!v.released, startDate: v.startDate || null, releaseDate: v.releaseDate || null }));
@@ -156,6 +183,9 @@ export const handler = makeResolver({
   takeSnapshot: async (req) => {
     const result = await computeReadiness(asApp(), req.payload.projectKey, { versionId: req.payload.versionId }, { includeTwg: false });
     const today = new Date().toISOString().slice(0, 10);
+    // Taking a snapshot opts this version into daily snapshots (explicit
+    // action — viewing a version must not register it; see computeReadiness).
+    await registerSnapshotTarget(req.payload.projectKey, req.payload.versionId);
     return saveSnapshot(req.payload.projectKey, req.payload.versionId, {
       date: today, score: result.score, band: result.band, issueCount: result.issueCount,
       totalPenalty: result.totalPenalty,
@@ -253,8 +283,15 @@ export async function getIssueRiskAction(payload) {
     const config = await getConfig(projectKey);
     const risk = issueRisk(issue, allIssues, { issues: allIssues, config, version: versionInfo, now: Date.now(), ...(checklist ? { checklist } : {}) });
     const baseUrl = await getSiteBaseUrl(caller);
+    // A null version score needs an explanation in the payload, not just
+    // in the panel: the prompt tells the agent to "always give the score",
+    // so say plainly there is none (Gate 4 round 2, N-e).
+    const note = risk.versionScore === null
+      ? 'This issue is not in a release version, so there is no version score.'
+      : null;
     return {
       ...risk,
+      ...(note ? { note } : {}),
       assignee: issue.assignee ? { accountId: issue.assignee, displayName: issue.assigneeName || null } : null,
       webUrl: baseUrl ? `${baseUrl}/browse/${issue.key}` : null,
     };
@@ -305,7 +342,16 @@ export async function dailySnapshot() {
       });
       results.push({ projectKey, versionId, score: result.score, ok: true });
     } catch (e) {
-      results.push({ projectKey, versionId, ok: false, error: e.message });
+      // A version deleted out of band (directly in Jira) must not error
+      // forever: drop its target so the trigger stops trying daily
+      // (Gate 4 round 2, N-f). Anything else is a real failure, retried
+      // tomorrow.
+      if (String(e.message || '').startsWith('Version not found')) {
+        await unregisterSnapshotTarget(projectKey, versionId);
+        results.push({ projectKey, versionId, ok: true, unregistered: true, note: 'Version no longer exists; snapshot target removed.' });
+      } else {
+        results.push({ projectKey, versionId, ok: false, error: e.message });
+      }
     }
   }
   console.log(JSON.stringify({ trigger: 'daily-snapshot', date: today, results }));

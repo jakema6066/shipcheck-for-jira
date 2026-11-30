@@ -13,11 +13,12 @@
 
 import {
   asApp, createIssue, createVersion, deleteIssue, deleteVersion,
-  getProject, linkIssues,
+  getProject, isNotFoundError, linkIssues,
 } from './jira.js';
 import { DEMO_CHECKLIST_DONE, DEMO_ISSUES, DEMO_VERSION_NAME, demoVersion } from './seed-data.js';
 import {
-  clearSeedRecord, clearVersionData, getSeedRecord, setChecklist, setSeedRecord,
+  clearSeedRecord, clearVersionData, getSeedRecord, registerSnapshotTarget,
+  setChecklist, setSeedRecord,
 } from './storage.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -80,6 +81,9 @@ export async function seedDemoRelease(projectKey, accountId) {
   } catch (e) {
     return { ok: false, error: `Seeder stopped part-way: ${e.message}. ${createdKeys.length} issue(s) were created; use "Remove demo data" to clean up.`, partial: record };
   }
+  // The demo version gets daily snapshots (explicit opt-in at seed time —
+  // viewing a version must not register it; see index.js computeReadiness).
+  await registerSnapshotTarget(projectKey, versionId);
   return { ok: true, versionId, versionName: DEMO_VERSION_NAME, issueKeys: createdKeys, note: `Demo release ${DEMO_VERSION_NAME} created: ${createdKeys.length} issues. Expected readiness score is 58 (No-go).` };
 }
 
@@ -94,16 +98,25 @@ export async function removeDemoRelease(projectKey, accountId) {
     return { ok: false, error: 'Only the user who loaded this demo data can remove it. Ask them to click "Remove demo data", or delete the version and its issues in Jira directly.' };
   }
   const errors = [];
-  // Delete issues first (a version with issues cannot be deleted).
+  let alreadyGone = 0;
+  // A 404 means the item is already gone — the desired end state, not a
+  // failure. Only a real (non-404) failure leaves data behind, and only
+  // then is the record kept so a retry can still find it (Gate 4 round 2,
+  // I-A). Clearing the record on a real failure orphaned the Jira data.
   for (const key of [...record.issueKeys].reverse()) {
-    try { await deleteIssue(caller, key); } catch (e) { errors.push(`${key}: ${e.message}`); }
+    try { await deleteIssue(caller, key); }
+    catch (e) { if (isNotFoundError(e)) alreadyGone++; else errors.push(`${key}: ${e.message}`); }
   }
-  try { await deleteVersion(caller, record.versionId); } catch (e) { errors.push(`version: ${e.message}`); }
-  // Remove every stored record for the demo version — decisions, snapshots
-  // (individual records, not just their indexes), the checklist, and the
-  // daily-trigger target — so nothing orphaned keeps erroring in forge logs.
+  try { await deleteVersion(caller, record.versionId); }
+  catch (e) { if (isNotFoundError(e)) alreadyGone++; else errors.push(`version: ${e.message}`); }
+  if (errors.length) {
+    return {
+      ok: false,
+      error: `Demo data partly removed. Still present in Jira: ${errors.join('; ')}${alreadyGone ? ` (${alreadyGone} item(s) were already gone in Jira.)` : ''} The demo record was kept, so "Remove demo data" can be retried.`,
+    };
+  }
+  // Every delete succeeded or 404'd: only now is it safe to forget the record.
   await clearVersionData(projectKey, record.versionId);
   await clearSeedRecord(projectKey);
-  if (errors.length) return { ok: false, error: `Demo data partly removed. Leftovers: ${errors.join('; ')}` };
-  return { ok: true, note: `Demo release ${record.versionName} removed (${record.issueKeys.length} issues, version, checklist, decisions and snapshots).` };
+  return { ok: true, note: `Demo release ${record.versionName} removed (${record.issueKeys.length} issues, version, checklist, decisions and snapshots).${alreadyGone ? ` ${alreadyGone} item(s) were already gone in Jira.` : ''}` };
 }

@@ -8,7 +8,7 @@ checks are exposed as MCP tools. No LLM, no external service.
 
 ## 1. Install (about 2 minutes)
 
-1. Open the installation link (production build v2.0.0):
+1. Open the installation link (production build v3.0.0):
 
    https://developer.atlassian.com/console/install/0ae69b94-83b2-4dae-9118-ab95620c47a3?signature=AYABeAEEAtKW8aGieSw1Dj2EAcsAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBs5Iihsn2fbFvmO6fVkxwewAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDJR8QqJZbxJDxTX%2BNwIBEIA7zBuQXRKOgnfWig%2FcDocWvDExrf0ldjLRVjW1KwH%2F1qaKq6NbxxSyGO8aT7lWKy2gDmYqHwyhfpKniDEAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgHpNhmx2IFHNeqL1Wh5UINmAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMzNTdl4%2BB%2BtW56Q9yAgEQgDvNldf9VpmiGl4pA3AbzvhemBnF5U%2FfsBkrN53NdJALj4HESQ3OR%2BTQfvqIyxXpRBzvLWd8KU6sa94MvgAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAY6SKAH5D5MiLyHBjLiLe3kAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAxFh9nWTDOd5mVfAQwCARCAOztHVH5mDW0cyX%2FI6ZijwZQRHl1tOdd40X6raVSD8gF3ylLPaZW7F9PVUYC6phJ%2F8Uoy6kkjoGoQrDaGAgAAAAAMAAAQAAAAAAAAAAAAAAAAAL%2Fybg6INO4IOJGcaUetz7D%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADKdEW9l57%2F9JSx83ZsCCU3tNZptUna8Yg9tuXSBoJ6aagU56Js0asf4Aix0YmpOhbWGzc47rlu93TX3VMeyQTCX47w%3D&product=jira
 
@@ -25,12 +25,17 @@ checks are exposed as MCP tools. No LLM, no external service.
    **58 (No-go)**, penalty 42: 1 unresolved blocker (15), 3 unassigned
    issues (15), 1 overdue (5), 1 missing test evidence (4), 1 unchecked
    checklist item (3).
-2. In Jira, move the `DEMO-1` blocker to Done, reopen ShipCheck, and
+2. In Jira, move the blocker named in the R1 row of the risk table (on
+   a fresh project this is `DEMO-1`) to Done, reopen ShipCheck, and
    watch the score move to **87 (Ship)** — 29 points recovered from that
    one issue (blocker 15 + unassigned 5 + overdue 5 + test evidence 4).
 3. Open any demo issue and look at the **ShipCheck risk** panel: its
-   flags, its point cost, and the version score. An issue in no version
-   shows flags only, with no version score.
+   flags, its point cost, and the version score. The panel's version
+   score must match the dashboard's score — 58 before you resolve the
+   blocker, 87 after. (This is the check that catches two installations
+   reading different storage: if the numbers disagree, stop and report
+   the footer marker shown at the bottom of the dashboard.) An issue in
+   no version shows flags only, with no version score.
 4. Sign a GO decision (add a note if you like) and check the decision
    history — the signer name, the server-recomputed score, and the time
    are recorded.
@@ -115,5 +120,5 @@ creation with a clear error, and partial progress can be cleaned up with
 
 Public repository: https://github.com/jakema6066/shipcheck-for-jira
 (README, privacy policy, and the full source). Unit tests for the scoring
-engine: `npm test` in the repo — 13 tests, including the seeded 58 → 87
-arc. Support: jakema606@gmail.com.
+engine, storage, seeder and trigger: `npm test` in the repo — 21 tests,
+including the seeded 58 → 87 arc. Support: jakema606@gmail.com.

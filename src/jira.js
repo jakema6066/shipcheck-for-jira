@@ -58,9 +58,18 @@ async function jiraGet(caller, url, label) {
   const res = await caller.requestJira(url);
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    throw new Error(`Jira ${label} failed (${res.status}): ${body.slice(0, 200)}`);
+    const err = new Error(`Jira ${label} failed (${res.status}): ${body.slice(0, 200)}`);
+    err.status = res.status; // callers distinguish 404 (already gone) from real failures
+    throw err;
   }
   return res.json();
+}
+
+// A 404 from Jira means "already gone" — the desired end state for a
+// cleanup operation, not a failure. Match on the attached status first,
+// on the message text as a fallback (older call sites).
+export function isNotFoundError(e) {
+  return e?.status === 404 || /\(404\)/.test(String(e?.message || ''));
 }
 
 // Project key of an issue key, normalised once here so every caller
@@ -161,7 +170,9 @@ async function jiraWrite(caller, url, label, method, body) {
   });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(`Jira ${label} failed (${res.status}): ${text.slice(0, 300)}`);
+    const err = new Error(`Jira ${label} failed (${res.status}): ${text.slice(0, 300)}`);
+    err.status = res.status; // callers distinguish 404 (already gone) from real failures
+    throw err;
   }
   return res.status === 204 ? null : res.json().catch(() => null);
 }

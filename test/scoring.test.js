@@ -1,6 +1,7 @@
 // Unit tests for the ShipCheck scoring engine (src/scoring.js) and the
 // demo-data definition (src/seed-data.js). Pure Node, no Forge runtime:
-//   npm test   (== node --test test/scoring.test.js)
+//   npm test   (== node --experimental-test-module-mocks --test
+//               test/scoring.test.js test/storage-seeder.test.js)
 // Note: bare `node --test test` does NOT work — Node treats the directory
 // path as a module to execute. Use npm test.
 // The scorer must be deterministic and pure — same inputs, same output.

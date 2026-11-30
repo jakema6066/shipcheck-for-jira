@@ -21,7 +21,10 @@ shared scope, not each viewer's personal permissions: an issue a viewer
 could not personally see may still be counted if it is in the project's
 scope. The app reads this through Atlassian's Forge APIs, only when you
 open it or invoke one of its actions. Teamwork Graph enrichment (owning
-teams, goal links) is read the same way, only if your site provides it.
+teams, goal links) is different: it is read as the viewing user (the
+graph API only supports per-user access), so it is permission-filtered
+to what that user can see — strictly narrower than the shared-scope Jira
+reads above — and only if your site provides it.
 Signer names shown in the decision history are resolved from account IDs
 through the Jira user API.
 

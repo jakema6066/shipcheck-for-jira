@@ -120,7 +120,7 @@ export const Q = {
 //   'unavailable' — no enrichment source answered, or the graph is not
 //                   reachable on this site (missing scope, Rovo-less site,
 //                   org-admin approval pending, ...).
-// byKey maps issue key -> { teams: [names], goals: [{name, url}] }.
+// byKey maps issue key -> { teams: [names], goals: [{name, url}], assignee: displayName|null }.
 // An issue with no teams/goals in the graph gets empty arrays AND the
 // top-level status/notes carry the honest caveat — never a silent green.
 export async function enrichIssues(issues, cloudId) {
@@ -139,7 +139,9 @@ export async function enrichIssues(issues, cloudId) {
 
   const assignees = new Map();
   for (const issue of capped) {
-    byKey[issue.key] = { teams: [], goals: [] };
+    // assignee travels with the entry so the UI can tell "no team because
+    // nobody owns this issue" from "team lookup came back empty" (N-h).
+    byKey[issue.key] = { teams: [], goals: [], assignee: issue.assigneeName || null };
     if (issue.assignee && !assignees.has(issue.assignee)) assignees.set(issue.assignee, issue.assigneeName);
   }
 
