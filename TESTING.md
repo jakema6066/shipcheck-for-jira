@@ -12,13 +12,16 @@ checks are exposed as MCP tools. No LLM, no external service.
 
    https://developer.atlassian.com/console/install/0ae69b94-83b2-4dae-9118-ab95620c47a3?signature=AYABeAEEAtKW8aGieSw1Dj2EAcsAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBs5Iihsn2fbFvmO6fVkxwewAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDJR8QqJZbxJDxTX%2BNwIBEIA7zBuQXRKOgnfWig%2FcDocWvDExrf0ldjLRVjW1KwH%2F1qaKq6NbxxSyGO8aT7lWKy2gDmYqHwyhfpKniDEAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgHpNhmx2IFHNeqL1Wh5UINmAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMzNTdl4%2BB%2BtW56Q9yAgEQgDvNldf9VpmiGl4pA3AbzvhemBnF5U%2FfsBkrN53NdJALj4HESQ3OR%2BTQfvqIyxXpRBzvLWd8KU6sa94MvgAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAY6SKAH5D5MiLyHBjLiLe3kAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAxFh9nWTDOd5mVfAQwCARCAOztHVH5mDW0cyX%2FI6ZijwZQRHl1tOdd40X6raVSD8gF3ylLPaZW7F9PVUYC6phJ%2F8Uoy6kkjoGoQrDaGAgAAAAAMAAAQAAAAAAAAAAAAAAAAAL%2Fybg6INO4IOJGcaUetz7D%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADKdEW9l57%2F9JSx83ZsCCU3tNZptUna8Yg9tuXSBoJ6aagU56Js0asf4Aix0YmpOhbWGzc47rlu93TX3VMeyQTCX47w%3D&product=jira
 
-2. Choose the site to install on and approve the scopes. The Teamwork
-   Graph scopes need an organization admin to approve them; if they are
-   not approved, the app still works — the team/goal section honestly
+2. Choose the site to install on and approve the scopes. The install
+   page lists every scope the app requests, and installing is the
+   approval — no separate permission or organization-admin approval page
+   appears (verified on a cold install, 2026-11-30). If an organization
+   admin later restricts the Teamwork Graph scopes in Atlassian
+   Administration, the app still works — the team/goal section honestly
    says enrichment is unavailable and the score uses Jira data only.
 3. Open any Jira project and click the **ShipCheck** tab.
 
-## 2. The 60-second demo (the whole point)
+## 2. The quick demo (the whole point)
 
 1. Click **Load demo release (version 2.4)** and confirm. It creates
    version 2.4 and 14 issues in mixed states. The dashboard scores
@@ -67,11 +70,31 @@ date reports R4 as "cannot assess" instead of silently scoring it 0.
 ## 4. Teamwork Graph enrichment (the bonus story — read this first)
 
 The app reads owning teams and goal links from the Teamwork Graph, but
-**only where they exist**. On a fresh site there are no teams and no goals
-to read, and the graph API is read-only — the app cannot seed them. So on
-a fresh site the section honestly says: "Teamwork Graph answered: no
-teams or goals are linked to these issues on this site." That is the
-success case, not a failure. To see enrichment populated:
+**only where they exist — and only where the graph answers for the
+viewing user**. The graph API is read-only, so the app cannot seed teams
+or goals.
+
+What a fresh site shows depends on the site, and we have seen both
+honest outcomes live (2026-11-30): on our developer site the goal
+queries answer successfully with empty results, and the section says:
+"Teamwork Graph answered: no teams or goals are linked to these issues
+on this site." On a second fresh site used for a cold-install test, the
+same queries were refused by the graph service with a user-permission
+error ("User is not permitted to query this organization"), and the
+dashboard instead shows a non-blocking "Cannot assess everything"
+warning naming the failed read. Scores are unaffected in both cases.
+The difference is a property of the site/organization, not of the app:
+the same code, scopes and user get different answers on different
+sites — the same error is reported intermittently by other Forge apps
+on some sites (Atlassian Developer Community, Nov 2026:
+https://community.developer.atlassian.com/t/teamwork-graph-curated-fields-intermittently-return-user-is-not-permitted-to-query-this-organization/103690),
+and the app degrades honestly either way. Do not treat the warning as
+a broken install.
+
+To see enrichment populated (untested live — the setup below has never
+been run end to end, and on a site where the goal read is
+permission-denied it may still show the warning instead of populated
+teams/goals):
 
 1. Create a team (Atlassian Administration → Teams) and add the people
    the demo issues are assigned to.
@@ -81,7 +104,7 @@ success case, not a failure. To see enrichment populated:
 3. Reopen the ShipCheck tab — the team/goal section now names the team
    and goal for each flagged issue.
 
-If the Teamwork Graph scopes were not approved at install time, the
+If the Teamwork Graph scopes were restricted after install, the
 section says enrichment is unavailable and names the reason instead.
 
 ## 5. Rovo agent and MCP
@@ -120,5 +143,5 @@ creation with a clear error, and partial progress can be cleaned up with
 
 Public repository: https://github.com/jakema6066/shipcheck-for-jira
 (README, privacy policy, and the full source). Unit tests for the scoring
-engine, storage, seeder and trigger: `npm test` in the repo — 21 tests,
+engine, storage, seeder and trigger: `npm test` in the repo — 26 tests,
 including the seeded 58 → 87 arc. Support: jakema606@gmail.com.

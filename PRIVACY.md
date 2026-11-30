@@ -8,7 +8,7 @@ Last updated: 2026-11-30. This policy covers the ShipCheck for Jira Forge app
 ShipCheck computes a deterministic release-readiness score (0–100) for a Jira
 version from live Jira data: the version's issues (summary, status, assignee,
 dates, labels, links, subtasks), a short release checklist, and the
-go/no-go decisions your team records. It also offers one-click demo data
+go/no-go decisions your team records. It also offers two-step demo data
 (14 sample issues in a version 2.4) and an optional Rovo agent that answers
 readiness questions from the same data.
 

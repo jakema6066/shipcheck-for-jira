@@ -9,6 +9,7 @@ import ForgeReconciler, {
   Lozenge, SectionMessage, Spinner, Stack, Text, Textfield, useProductContext,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
+import { demoArcText } from '../demoText.js';
 
 const bandAppearance = { Ship: 'success', Caution: 'warning', 'No-go': 'removed' };
 
@@ -243,7 +244,7 @@ function App() {
       {message && (<SectionMessage title="Done" appearance="success"><Text>{message}</Text></SectionMessage>)}
       {loading && (<Spinner size="large" />)}
       {!loading && versions && versions.length === 0 && (
-        <EmptyState header="No versions in this project" description="Create a version in Project settings, or load the demo release below to see ShipCheck work in 60 seconds." />
+        <EmptyState header="No versions in this project" description="Create a version in Project settings, or load the demo release below to see ShipCheck work in a couple of minutes." />
       )}
       {!loading && versions && versions.length > 0 && (
         <Box>
@@ -359,10 +360,13 @@ function App() {
           <Button appearance="primary" onClick={() => setConfirmSeed(true)} isDisabled={!!seedStatus?.seeded}>Load demo release (version 2.4)</Button>
           <Button appearance="danger" onClick={() => setConfirmRemove(true)} isDisabled={!seedStatus?.seeded}>Remove demo data</Button>
         </Inline>
-        <Text>The demo release scores 58 (No-go). Resolve the flagship blocker in Jira, come back, and watch the score move to 87 (Ship).</Text>
+        {/* Demo-arc copy is derived from the live state (Gate 4 round 3,
+            N-1): a static "scores 58" contradicted the live heading once
+            the blocker was resolved. demoArcText uses the live score/band. */}
+        <Text>{demoArcText({ seeded: !!seedStatus?.seeded, score: readiness?.score, band: readiness?.band, shipThreshold: config?.thresholds?.ship ?? 85 })}</Text>
       </Box>
       {/* Build/environment marker (Gate 4 round 2, C1): which installation
-          serves this page — "dev v4.1.0" vs "production v3.1.0". Two
+          serves this page — "dev v4.1.0" vs "production v3.2.0". Two
           installations on one site read different storage, so the marker
           is what tells a tester the panel and the dashboard are the same
           app — or that they are not. */}

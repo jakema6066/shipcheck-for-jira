@@ -83,11 +83,12 @@ are never taken from the client.
   loads the demo release; merely viewing a version does not enable
   them, so a read never creates persistent state.
 
-## Try it in 60 seconds (judges / testers)
+## Try it in a couple of minutes (judges / testers)
 
 1. Install the app from the installation link (see the Devpost submission
    for the link) onto a Jira site where you are an admin. Approve the
-   scopes — the Teamwork Graph scopes need an organization admin.
+   scopes on the install page — installing is the approval; no separate
+   approval step appears.
 2. Open any Jira project → the **ShipCheck** tab.
 3. Click **Load demo release (version 2.4)** and confirm. It creates
    version 2.4 and 14 issues in mixed states. The dashboard scores
@@ -123,8 +124,9 @@ environment versions, test results, and what is still blocked.
 ## Tests
 
 ```bash
-npm test   # node --test: 21 unit tests for the scoring engine + seeder
+npm test   # node --test: 26 unit tests for the scoring engine + seeder
            # + storage/seeder/trigger behaviour (mocked Forge runtime)
+           # + demo-section copy
 ```
 
 The scorer is pure and deterministic (same inputs → byte-identical
@@ -156,6 +158,7 @@ prompts/prompt.md       Rovo agent prompt
 scripts/write-app-info.mjs  Generates src/appInfo.js from package.json
 test/scoring.test.js    Scoring engine + seeder tests
 test/storage-seeder.test.js  Storage + seeder tests (mocked Forge runtime)
+test/demoText.test.js    Demo-section copy tests (Gate 4 round 3, N-1)
 ```
 
 ## License
