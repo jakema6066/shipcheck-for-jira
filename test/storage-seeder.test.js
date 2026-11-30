@@ -7,6 +7,14 @@
 // imports below are dynamic (top-level await).
 import { test, mock, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+// The generated src/appInfo.js is written from package.json by
+// scripts/write-app-info.mjs, so the test must read the same source — a
+// hardcoded literal here broke after the 4.1.0 → 4.2.0 bump (round-4 I-D).
+const packageVersion = JSON.parse(
+  readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+).version;
 
 // --- Forge mocks -----------------------------------------------------------
 const store = new Map();
@@ -144,6 +152,6 @@ test('withTimeout resolves fast promises and rejects on timeout', async () => {
 
 test('getAppInfo reports the generated version and environment', async () => {
   const info = await indexMod.handler.getAppInfo();
-  assert.equal(info.version, '4.1.0');
+  assert.equal(info.version, packageVersion);
   assert.equal(info.environment, 'development');
 });
