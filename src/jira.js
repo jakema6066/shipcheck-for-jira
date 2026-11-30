@@ -39,17 +39,29 @@ export function normalizeIssue(raw) {
   };
 }
 
-async function jiraGet(caller, path) {
-  const res = await caller.requestJira(route`${path}`);
+// NOTE: `route` is a tagged template — the static path must be literal
+// and ONLY the dynamic values may be substitutions. Passing a whole
+// pre-built path string as one substitution makes the product-fetch
+// route guard reject it ("Disallowing path manipulation attempt"),
+// because a substitution may not contain `/`, `?` or `&`. So every call
+// below builds the route inline; the `label` is only for error text.
+async function jiraGet(caller, url, label) {
+  const res = await caller.requestJira(url);
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    throw new Error(`Jira ${path} failed (${res.status}): ${body.slice(0, 200)}`);
+    throw new Error(`Jira ${label} failed (${res.status}): ${body.slice(0, 200)}`);
   }
   return res.json();
 }
 
 export async function listVersions(caller, projectKey) {
-  return jiraGet(caller, `/rest/api/3/project/${encodeURIComponent(projectKey)}/version`);
+  const data = await jiraGet(caller, route`/rest/api/3/project/${projectKey}/version`, 'list versions');
+  // The versions endpoint normally returns a bare array, but tolerate the
+  // paginated `{ values: [...] }` shape too — either way the caller gets
+  // an array, never an object that breaks .map/.find downstream.
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.values)) return data.values;
+  throw new Error(`Unexpected versions response shape: ${JSON.stringify(data)?.slice(0, 200)}`);
 }
 
 export async function resolveVersion(caller, projectKey, { versionId, versionName }) {
@@ -76,7 +88,7 @@ export async function listIssuesInVersion(caller, projectKey, versionId) {
   let startAt = 0;
   for (;;) {
     const res = await caller.requestJira(
-      route`/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=${FIELDS}&maxResults=100&startAt=${startAt}`
+      route`/rest/api/3/search/jql?jql=${jql}&fields=${FIELDS}&maxResults=100&startAt=${startAt}`
     );
     if (!res.ok) {
       const body = await res.text().catch(() => '');
@@ -91,43 +103,43 @@ export async function listIssuesInVersion(caller, projectKey, versionId) {
 }
 
 export async function getIssue(caller, issueKey) {
-  const raw = await jiraGet(caller, `/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=${FIELDS}`);
+  const raw = await jiraGet(caller, route`/rest/api/3/issue/${issueKey}?fields=${FIELDS}`, 'get issue');
   return normalizeIssue(raw);
 }
 
 // --- Seeder writes (demo data only) ---------------------------------------
 
-async function jiraWrite(caller, path, method, body) {
-  const res = await caller.requestJira(route`${path}`, {
+async function jiraWrite(caller, url, label, method, body) {
+  const res = await caller.requestJira(url, {
     method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(`Jira ${method} ${path} failed (${res.status}): ${text.slice(0, 300)}`);
+    throw new Error(`Jira ${label} failed (${res.status}): ${text.slice(0, 300)}`);
   }
   return res.status === 204 ? null : res.json().catch(() => null);
 }
 
 export async function getProject(caller, projectKey) {
-  return jiraGet(caller, `/rest/api/3/project/${encodeURIComponent(projectKey)}`);
+  return jiraGet(caller, route`/rest/api/3/project/${projectKey}`, 'get project');
 }
 
 export async function createVersion(caller, projectId, name, startDate, releaseDate) {
   const body = { name, projectId };
   if (startDate) body.startDate = startDate;
   if (releaseDate) body.releaseDate = releaseDate;
-  return jiraWrite(caller, '/rest/api/3/version', 'POST', body);
+  return jiraWrite(caller, route`/rest/api/3/version`, 'create version', 'POST', body);
 }
 
 export async function createIssue(caller, fields) {
-  return jiraWrite(caller, '/rest/api/3/issue', 'POST', { fields });
+  return jiraWrite(caller, route`/rest/api/3/issue`, 'create issue', 'POST', { fields });
 }
 
 export async function linkIssues(caller, inwardKey, outwardKey) {
   // inwardKey blocks outwardKey: type "Blocks", inwardIssue = blocker.
-  return jiraWrite(caller, '/rest/api/3/issueLink', 'POST', {
+  return jiraWrite(caller, route`/rest/api/3/issueLink`, 'link issues', 'POST', {
     type: { name: 'Blocks' },
     inwardIssue: { key: inwardKey },
     outwardIssue: { key: outwardKey },
@@ -135,11 +147,11 @@ export async function linkIssues(caller, inwardKey, outwardKey) {
 }
 
 export async function deleteIssue(caller, issueKey) {
-  return jiraWrite(caller, `/rest/api/3/issue/${encodeURIComponent(issueKey)}`, 'DELETE');
+  return jiraWrite(caller, route`/rest/api/3/issue/${issueKey}`, 'delete issue', 'DELETE');
 }
 
 export async function deleteVersion(caller, versionId) {
-  return jiraWrite(caller, `/rest/api/3/version/${encodeURIComponent(versionId)}`, 'DELETE');
+  return jiraWrite(caller, route`/rest/api/3/version/${versionId}`, 'delete version', 'DELETE');
 }
 
 export const asUser = () => forgeAsUser();
