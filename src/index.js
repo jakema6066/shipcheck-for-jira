@@ -79,14 +79,20 @@ export const handler = makeResolver({
     let allIssues = [issue];
     let versionInfo = null;
     let config = await getConfig(issueKey.split('-')[0]);
+    // The panel's "version score" must match the dashboard: scoreReadiness
+    // counts the checklist (R7), so pass the real checklist — omitting it
+    // silently scores R7 as 0 and the panel showed 61 vs the dashboard 58.
+    let checklist;
     if (version) {
       const projectKey = issueKey.split('-')[0];
       versionInfo = await resolveVersion(caller, projectKey, { versionId: version.id });
       allIssues = await listIssuesInVersion(caller, projectKey, version.id);
       config = await getConfig(projectKey);
+      checklist = await getChecklist(projectKey, version.id);
     }
     return issueRisk(issue, allIssues, {
       issues: allIssues, config, version: versionInfo, now: Date.now(),
+      ...(checklist ? { checklist } : {}),
     });
   },
 
@@ -188,12 +194,14 @@ export async function getIssueRiskAction(payload) {
     const version = (issue.fixVersions || [])[0] || null;
     let allIssues = [issue];
     let versionInfo = null;
+    let checklist;
     if (version) {
       versionInfo = await resolveVersion(caller, projectKey, { versionId: version.id });
       allIssues = await listIssuesInVersion(caller, projectKey, version.id);
+      checklist = await getChecklist(projectKey, version.id);
     }
     const config = await getConfig(projectKey);
-    return issueRisk(issue, allIssues, { issues: allIssues, config, version: versionInfo, now: Date.now() });
+    return issueRisk(issue, allIssues, { issues: allIssues, config, version: versionInfo, now: Date.now(), ...(checklist ? { checklist } : {}) });
   } catch (e) {
     return { error: `Could not read ${payload.issueKey || 'that issue'}: ${e.message}` };
   }
