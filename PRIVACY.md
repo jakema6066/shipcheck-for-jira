@@ -1,0 +1,47 @@
+# Privacy Policy — ShipCheck for Jira
+
+Last updated: 2026-11-30. This policy covers the ShipCheck for Jira Forge app
+(Codegeist 2026 entry, developer Jake Ma — jakema606@gmail.com).
+
+## What the app does
+
+ShipCheck computes a deterministic release-readiness score (0–100) for a Jira
+version from live Jira data: the version's issues (summary, status, assignee,
+dates, labels, links, subtasks), a short release checklist, and the
+go/no-go decisions your team records. It also offers one-click demo data
+(14 sample issues in a version 2.4) and an optional Rovo agent that answers
+readiness questions from the same data.
+
+## What data the app accesses
+
+Only the Jira data you can already see in the project where the app is
+opened: projects, versions, issues, and the account IDs of assignees and
+people who sign decisions. The app reads this through Atlassian's Forge
+APIs, only when you open it or invoke one of its actions. Teamwork Graph
+enrichment (owning teams, goal links) is read the same way, only if your
+site provides it.
+
+## What data the app stores
+
+Scores, snapshots, decisions, checklist state, configuration, and the demo
+seed record are stored in Atlassian Forge Storage, which is hosted by
+Atlassian inside your Atlassian cloud site. Nothing is sent to any server
+outside Atlassian: the app makes no external network calls, runs no
+analytics or tracking, shows no ads, and does not sell or share your data
+with anyone.
+
+## What data leaves Atlassian
+
+Only what you choose to share yourself — for example, if you copy a score
+into a Devpost submission, a screenshot, or a message. The app itself
+exports nothing.
+
+## Deleting your data
+
+Use "Remove demo data" in the app to delete the seeded demo release.
+Uninstalling the app removes its Forge Storage data. For anything else,
+contact the developer below.
+
+## Contact
+
+Jake Ma — jakema606@gmail.com
