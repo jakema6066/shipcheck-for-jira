@@ -1,7 +1,16 @@
-// Jira REST client for ShipCheck. All reads run as the viewing user
-// (asUser), so a judge only ever sees what their own permissions allow.
-// Writes exist only for the demo-data seeder (asUser, needs write:jira-work
-// and project admin). The daily snapshot trigger uses asApp.
+// Jira REST client for ShipCheck. All data-plane calls run as the app
+// (asApp) on the admin-granted install scopes (read/write:jira-work,
+// manage:jira-project) — deliberately NOT asUser(): user impersonation
+// needs a per-user OAuth consent that the Forge token service kept
+// rejecting with 401 even after the user granted it twice (Spike 0,
+// 2026-11-30), which deadlocked the demo seeder behind a consent loop.
+// asApp needs no per-user consent, so a judge can load the demo with
+// zero setup. Trade-off, stated honestly: the app sees what its scopes
+// allow, not what the viewing user could see — acceptable for a
+// release-readiness console whose data is the project's shared scope.
+// Teamwork Graph enrichment is the one exception: requestTeamworkGraph
+// exists on asUser() only (see twg.js), and it is best-effort and never
+// throws, so an unconsented user just gets "unavailable" enrichment.
 
 import { route, asUser as forgeAsUser, asApp as forgeAsApp } from '@forge/api';
 

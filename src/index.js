@@ -6,7 +6,7 @@
 import { makeResolver } from '@forge/resolver';
 import { scoreReadiness, issueRisk } from './scoring.js';
 import {
-  asApp, asUser, getIssue, listIssuesInVersion, listVersions, resolveVersion,
+  asApp, getIssue, listIssuesInVersion, listVersions, resolveVersion,
 } from './jira.js';
 import { enrichIssues } from './twg.js';
 import {
@@ -17,9 +17,9 @@ import {
 import { removeDemoRelease, seedDemoRelease } from './seeder.js';
 
 // Shared core: resolve the version, read live Jira scope, score it.
-// `caller` is asUser() for interactive calls, asApp() for the trigger.
-// TWG enrichment is best-effort and never throws; failures surface as
-// honest unknowns, never as silent green.
+// All Jira calls run as the app (asApp) — see jira.js header for why
+// asUser() is not used. TWG enrichment is best-effort and never throws;
+// failures surface as honest unknowns, never as silent green.
 export async function computeReadiness(caller, projectKey, versionRef, { cloudId = null, includeTwg = true } = {}) {
   const version = await resolveVersion(caller, projectKey, versionRef);
   const [issues, config, checklist] = await Promise.all([
@@ -62,18 +62,18 @@ function ctxOf(req) {
 // makeResolver (a named export) is the v2 API and works.
 export const handler = makeResolver({
   getVersions: async ({ payload }) => {
-    const versions = await listVersions(asUser(), payload.projectKey);
+    const versions = await listVersions(asApp(), payload.projectKey);
     return versions.map((v) => ({ id: String(v.id), name: v.name, released: !!v.released, startDate: v.startDate || null, releaseDate: v.releaseDate || null }));
   },
 
   getReadiness: async (req) => {
     const { projectKey, versionId, versionName } = req.payload;
-    return computeReadiness(asUser(), projectKey, { versionId, versionName }, { cloudId: ctxOf(req).cloudId, includeTwg: true });
+    return computeReadiness(asApp(), projectKey, { versionId, versionName }, { cloudId: ctxOf(req).cloudId, includeTwg: true });
   },
 
   getIssueRisk: async (req) => {
     const { issueKey } = req.payload;
-    const caller = asUser();
+    const caller = asApp();
     const issue = await getIssue(caller, issueKey);
     const version = (issue.fixVersions || [])[0] || null;
     let allIssues = [issue];
@@ -116,7 +116,7 @@ export const handler = makeResolver({
 
   getSnapshots: async ({ payload }) => listSnapshots(payload.projectKey, payload.versionId),
   takeSnapshot: async (req) => {
-    const result = await computeReadiness(asUser(), req.payload.projectKey, { versionId: req.payload.versionId }, { includeTwg: false });
+    const result = await computeReadiness(asApp(), req.payload.projectKey, { versionId: req.payload.versionId }, { includeTwg: false });
     const today = new Date().toISOString().slice(0, 10);
     return saveSnapshot(req.payload.projectKey, req.payload.versionId, {
       date: today, score: result.score, band: result.band, issueCount: result.issueCount,
@@ -140,7 +140,7 @@ export const handler = makeResolver({
 
 export async function getReadinessAction(payload) {
   try {
-    const result = await computeReadiness(asUser(), payload.projectKey,
+    const result = await computeReadiness(asApp(), payload.projectKey,
       { versionId: payload.versionId, versionName: payload.versionName },
       { cloudId: payload?.context?.cloudId, includeTwg: true });
     return {
@@ -182,7 +182,7 @@ export async function getIssueRiskAction(payload) {
   try {
     const issueKey = String(payload.issueKey || payload?.context?.jira?.issueKey || '').trim().toUpperCase();
     if (!issueKey) return { error: 'Which work item? Give me a key such as DEMO-1.' };
-    const caller = asUser();
+    const caller = asApp();
     const issue = await getIssue(caller, issueKey);
     const projectKey = issueKey.split('-')[0];
     const version = (issue.fixVersions || [])[0] || null;

@@ -150,6 +150,7 @@ permissions:
   scopes:
     - read:jira-work
     - write:jira-work
+    - manage:jira-project
     - read:jira-user
     - storage:app
     - read:graph:issue:jira

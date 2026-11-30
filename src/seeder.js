@@ -3,14 +3,16 @@
 // half-completed checklist. "Remove demo data" deletes exactly what was
 // seeded, using the stored seed record — nothing else.
 //
-// The seeder runs as the user (asUser) and needs Create Issues plus
-// Administer Projects (to create the version) on the project. If the user
-// lacks either, the error is returned honestly and the app still works on
-// their real data. Partial progress is recorded after every issue so a
-// mid-seed failure can still be cleaned up exactly.
+// The seeder runs as the app (asApp) on the install scopes
+// (write:jira-work + manage:jira-project for the version). It used to run
+// asUser, but the Forge token service kept returning 401
+// (NEEDS_AUTHENTICATION_ERR) even after the user granted OAuth consent
+// twice, deadlocking "Load demo release" behind a consent loop (Spike 0,
+// 2026-11-30). asApp needs no per-user consent. The assignee for 'me'
+// issues still comes from the invoking user's accountId passed in.
 
 import {
-  asUser, createIssue, createVersion, deleteIssue, deleteVersion,
+  asApp, createIssue, createVersion, deleteIssue, deleteVersion,
   getProject, linkIssues,
 } from './jira.js';
 import { DEMO_CHECKLIST_DONE, DEMO_ISSUES, DEMO_VERSION_NAME, demoVersion } from './seed-data.js';
@@ -37,7 +39,7 @@ function issueFields(def, projectKey, versionId, assigneeAccountId, nowMs) {
 }
 
 export async function seedDemoRelease(projectKey, accountId) {
-  const caller = asUser();
+  const caller = asApp();
   const existing = await getSeedRecord(projectKey);
   if (existing) {
     return { ok: false, error: `Demo data already exists in ${projectKey} (version ${existing.versionName}). Remove it first.` };
@@ -76,11 +78,11 @@ export async function seedDemoRelease(projectKey, accountId) {
   } catch (e) {
     return { ok: false, error: `Seeder stopped part-way: ${e.message}. ${createdKeys.length} issue(s) were created; use "Remove demo data" to clean up.`, partial: record };
   }
-  return { ok: true, versionId, versionName: DEMO_VERSION_NAME, issueKeys: createdKeys, note: `Demo release ${DEMO_VERSION_NAME} created: ${createdKeys.length} issues. Expected readiness score is 55 (No-go).` };
+  return { ok: true, versionId, versionName: DEMO_VERSION_NAME, issueKeys: createdKeys, note: `Demo release ${DEMO_VERSION_NAME} created: ${createdKeys.length} issues. Expected readiness score is 58 (No-go).` };
 }
 
 export async function removeDemoRelease(projectKey) {
-  const caller = asUser();
+  const caller = asApp();
   const record = await getSeedRecord(projectKey);
   if (!record) return { ok: false, error: `No ShipCheck demo data found in ${projectKey}.` };
   const errors = [];
