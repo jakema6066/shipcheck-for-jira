@@ -29,7 +29,7 @@ checks are exposed as MCP tools. No LLM, no external service.
    issues (15), 1 overdue (5), 1 missing test evidence (4), 1 unchecked
    checklist item (3).
 2. In Jira, move the blocker named in the R1 row of the risk table (on
-   a fresh project this is `DEMO-1`) to Done, reopen ShipCheck, and
+   a fresh project this is the first issue, e.g. `DEMO-1`) to Done, reopen ShipCheck, and
    watch the score move to **87 (Ship)** — 29 points recovered from that
    one issue (blocker 15 + unassigned 5 + overdue 5 + test evidence 4).
 3. Open any demo issue and look at the **ShipCheck risk** panel: its
@@ -83,6 +83,10 @@ same queries were refused by the graph service with a user-permission
 error ("User is not permitted to query this organization"), and the
 dashboard instead shows a non-blocking "Cannot assess everything"
 warning naming the failed read. Scores are unaffected in both cases.
+On the same cold site later the same day, the same queries answered
+OK with empty results (no warning), and the org's admin console showed
+Goals provisioned as a Free product with 0 users granted access — the
+likely cause of the earlier denial.
 The difference is a property of the site/organization, not of the app:
 the same code, scopes and user get different answers on different
 sites — the same error is reported intermittently by other Forge apps

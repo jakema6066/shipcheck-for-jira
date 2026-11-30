@@ -94,7 +94,7 @@ are never taken from the client.
    version 2.4 and 14 issues in mixed states. The dashboard scores
    **58 (No-go)**.
 4. In Jira, resolve the blocker named in the R1 row of the risk table
-   (on a fresh project this is `DEMO-1`) — move it to Done — reopen
+   (on a fresh project this is the first issue, e.g. `DEMO-1`) — move it to Done — reopen
    ShipCheck, and watch the score move to **87 (Ship)**.
 5. Sign a GO decision, check the decision history, and click
    **Remove demo data** to delete exactly what was seeded.
