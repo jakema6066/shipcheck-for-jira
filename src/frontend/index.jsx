@@ -366,7 +366,7 @@ function App() {
         <Text>{demoArcText({ seeded: !!seedStatus?.seeded, score: readiness?.score, band: readiness?.band, shipThreshold: config?.thresholds?.ship ?? 85 })}</Text>
       </Box>
       {/* Build/environment marker (Gate 4 round 2, C1): which installation
-          serves this page — "dev v4.1.0" vs "production v3.2.0". Two
+          serves this page — "dev v4.2.0" vs "production v3.3.0". Two
           installations on one site read different storage, so the marker
           is what tells a tester the panel and the dashboard are the same
           app — or that they are not. */}
