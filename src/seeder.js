@@ -17,7 +17,7 @@ import { DEMO_CHECKLIST_DONE, DEMO_ISSUES, DEMO_VERSION_NAME, demoVersion } from
 import {
   clearSeedRecord, getSeedRecord, setChecklist, setSeedRecord,
 } from './storage.js';
-import { storage } from '@forge/api';
+import { kvs as storage } from '@forge/kvs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

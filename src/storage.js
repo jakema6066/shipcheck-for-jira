@@ -9,7 +9,7 @@
 //   snapshot-targets                    — [{projectKey, versionId}] the daily trigger snapshots
 //   seed:{projectKey}                   — record of demo data created, for exact removal
 
-import { storage } from '@forge/api';
+import { kvs as storage } from '@forge/kvs';
 import { DEFAULT_CONFIG } from './scoring.js';
 
 export const DEFAULT_CHECKLIST_TEMPLATE = [
