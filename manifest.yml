@@ -1,0 +1,171 @@
+modules:
+  jira:projectPage:
+    - key: shipcheck-dashboard
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: ShipCheck
+  jira:issuePanel:
+    - key: shipcheck-issue-risk
+      resource: issue-panel
+      resolver:
+        function: resolver
+      render: native
+      title: ShipCheck risk
+  rovo:agent:
+    - key: shipcheck-agent
+      name: ShipCheck Agent
+      description: Answers release-readiness questions for Jira versions, with evidence from live Jira data and Teamwork Graph context.
+      prompt: resource:agent-prompt;prompt.md
+      conversationStarters:
+        - Are we ready to ship 2.4?
+        - Who owns the blockers?
+        - What changed since yesterday?
+      actions:
+        - get-readiness
+        - list-blockers
+        - list-unowned
+        - get-issue-risk
+  action:
+    - key: get-readiness
+      name: Get release readiness
+      function: get-readiness
+      actionVerb: GET
+      description: |
+        Returns the deterministic ShipCheck readiness score (0-100) for a Jira version,
+        with the band (Ship / Caution / No-go) and every penalty linked to the issues
+        that caused it. Give projectKey and either versionId or versionName.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: The Jira project key, for example DEMO.
+        versionId:
+          title: Version id
+          type: string
+          required: false
+          description: The numeric Jira version id. Use this or versionName.
+        versionName:
+          title: Version name
+          type: string
+          required: false
+          description: The version name, for example 2.4. Use this or versionId.
+    - key: list-blockers
+      name: List blockers
+      function: list-blockers
+      actionVerb: GET
+      description: |
+        Lists the unresolved blocking issues in a Jira version: what blocks what,
+        who is assigned, and how many readiness points each one costs.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: The Jira project key, for example DEMO.
+        versionId:
+          title: Version id
+          type: string
+          required: false
+          description: The numeric Jira version id. Use this or versionName.
+        versionName:
+          title: Version name
+          type: string
+          required: false
+          description: The version name, for example 2.4. Use this or versionId.
+    - key: list-unowned
+      name: List unowned scope
+      function: list-unowned
+      actionVerb: GET
+      description: |
+        Lists the in-scope issues of a Jira version that have no assignee,
+        with their keys and summaries.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: The Jira project key, for example DEMO.
+        versionId:
+          title: Version id
+          type: string
+          required: false
+          description: The numeric Jira version id. Use this or versionName.
+        versionName:
+          title: Version name
+          type: string
+          required: false
+          description: The version name, for example 2.4. Use this or versionId.
+    - key: get-issue-risk
+      name: Get issue risk
+      function: get-issue-risk
+      actionVerb: GET
+      description: |
+        Returns the ShipCheck risk flags for one Jira issue (blocker, unassigned,
+        stale, overdue, late scope, missing test evidence) and how many readiness
+        points the issue costs its version.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key, for example DEMO-12.
+  rovo:mcp:
+    - key: shipcheck-mcp
+      name: ShipCheck MCP
+      tools:
+        - get-readiness
+        - list-blockers
+        - list-unowned
+        - get-issue-risk
+  scheduledTrigger:
+    - key: daily-snapshot
+      function: daily-snapshot
+      interval: day
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: get-readiness
+      handler: index.getReadinessAction
+    - key: list-blockers
+      handler: index.listBlockersAction
+    - key: list-unowned
+      handler: index.listUnownedAction
+    - key: get-issue-risk
+      handler: index.getIssueRiskAction
+    - key: daily-snapshot
+      handler: index.dailySnapshot
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+  - key: issue-panel
+    path: src/frontend/issue-panel.jsx
+  - key: agent-prompt
+    path: prompts
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - storage:app
+    - read:graph:issue:jira
+    - read:graph:issue-status:jira
+    - read:graph:user:atlassian
+    - read:graph:team:atlassian
+    - read:graph:goal:atlassian
+app:
+  runtime:
+    name: nodejs22.x
+  # PLACEHOLDER app id. `forge create` / `forge register` assigns the real id
+  # after `forge login` (see build-notes.md). Do not deploy with this id.
+  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  name: ShipCheck for Jira
+  rovo:
+    tag: shipchk
+    description: Release readiness scoring for Jira versions, with evidence.
+    keywords:
+      - release-readiness
+      - go-no-go
+      - blockers

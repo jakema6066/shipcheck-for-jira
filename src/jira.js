@@ -1,0 +1,146 @@
+// Jira REST client for ShipCheck. All reads run as the viewing user
+// (asUser), so a judge only ever sees what their own permissions allow.
+// Writes exist only for the demo-data seeder (asUser, needs write:jira-work
+// and project admin). The daily snapshot trigger uses asApp.
+
+import api, { route } from '@forge/api';
+
+const FIELDS = 'summary,status,assignee,updated,created,duedate,labels,issuelinks,subtasks,fixVersions,issuetype,priority';
+
+// Normalise a Jira issue into the shape the scoring engine consumes.
+// issueLinks are reduced to blocking relations only; the link type name in
+// Jira is "Blocks" (outward) / "is blocked by" (inward).
+export function normalizeIssue(raw) {
+  const fields = raw.fields || {};
+  const links = [];
+  for (const link of fields.issuelinks || []) {
+    const typeName = link.type?.name;
+    if (typeName !== 'Blocks') continue;
+    if (link.outwardIssue) links.push({ type: 'Blocks', direction: 'outward', otherKey: link.outwardIssue.key });
+    if (link.inwardIssue) links.push({ type: 'Blocks', direction: 'inward', otherKey: link.inwardIssue.key });
+  }
+  return {
+    key: raw.key,
+    id: raw.id,
+    summary: fields.summary || '',
+    status: fields.status?.name || '',
+    statusCategory: fields.status?.statusCategory?.key || '',
+    assignee: fields.assignee?.accountId || null,
+    assigneeName: fields.assignee?.displayName || null,
+    updated: fields.updated || null,
+    created: fields.created || null,
+    dueDate: fields.duedate || null,
+    labels: fields.labels || [],
+    subtasks: (fields.subtasks || []).map((s) => ({ key: s.key, summary: s.fields?.summary || '' })),
+    issueLinks: links,
+    fixVersions: (fields.fixVersions || []).map((v) => ({ id: String(v.id), name: v.name })),
+    issueType: fields.issuetype?.name || '',
+    priority: fields.priority?.name || null,
+  };
+}
+
+async function jiraGet(caller, path) {
+  const res = await caller.requestJira(route`${path}`);
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`Jira ${path} failed (${res.status}): ${body.slice(0, 200)}`);
+  }
+  return res.json();
+}
+
+export async function listVersions(caller, projectKey) {
+  return jiraGet(caller, `/rest/api/3/project/${encodeURIComponent(projectKey)}/version`);
+}
+
+export async function resolveVersion(caller, projectKey, { versionId, versionName }) {
+  const versions = await listVersions(caller, projectKey);
+  let found = null;
+  if (versionId) found = versions.find((v) => String(v.id) === String(versionId));
+  if (!found && versionName) {
+    found = versions.find((v) => v.name === versionName)
+      || versions.find((v) => String(v.name).toLowerCase() === String(versionName).toLowerCase());
+  }
+  if (!found) {
+    const names = versions.map((v) => v.name).join(', ') || '(none)';
+    throw new Error(
+      `Version not found in project ${projectKey} (asked for ${versionId || versionName}). Versions on this project: ${names}.`
+    );
+  }
+  return { id: String(found.id), name: found.name, startDate: found.startDate || null, releaseDate: found.releaseDate || null };
+}
+
+// All issues in a version, paged (JQL maxResults 100 per page).
+export async function listIssuesInVersion(caller, projectKey, versionId) {
+  const jql = `project = ${projectKey} AND fixVersion = ${versionId} ORDER BY key ASC`;
+  const issues = [];
+  let startAt = 0;
+  for (;;) {
+    const res = await caller.requestJira(
+      route`/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=${FIELDS}&maxResults=100&startAt=${startAt}`
+    );
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`Jira issue search failed (${res.status}): ${body.slice(0, 200)}`);
+    }
+    const page = await res.json();
+    for (const raw of page.issues || []) issues.push(normalizeIssue(raw));
+    startAt += (page.issues || []).length;
+    if (startAt >= (page.total ?? 0) || (page.issues || []).length === 0) break;
+  }
+  return issues;
+}
+
+export async function getIssue(caller, issueKey) {
+  const raw = await jiraGet(caller, `/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=${FIELDS}`);
+  return normalizeIssue(raw);
+}
+
+// --- Seeder writes (demo data only) ---------------------------------------
+
+async function jiraWrite(caller, path, method, body) {
+  const res = await caller.requestJira(route`${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(`Jira ${method} ${path} failed (${res.status}): ${text.slice(0, 300)}`);
+  }
+  return res.status === 204 ? null : res.json().catch(() => null);
+}
+
+export async function getProject(caller, projectKey) {
+  return jiraGet(caller, `/rest/api/3/project/${encodeURIComponent(projectKey)}`);
+}
+
+export async function createVersion(caller, projectId, name, startDate, releaseDate) {
+  const body = { name, projectId };
+  if (startDate) body.startDate = startDate;
+  if (releaseDate) body.releaseDate = releaseDate;
+  return jiraWrite(caller, '/rest/api/3/version', 'POST', body);
+}
+
+export async function createIssue(caller, fields) {
+  return jiraWrite(caller, '/rest/api/3/issue', 'POST', { fields });
+}
+
+export async function linkIssues(caller, inwardKey, outwardKey) {
+  // inwardKey blocks outwardKey: type "Blocks", inwardIssue = blocker.
+  return jiraWrite(caller, '/rest/api/3/issueLink', 'POST', {
+    type: { name: 'Blocks' },
+    inwardIssue: { key: inwardKey },
+    outwardIssue: { key: outwardKey },
+  });
+}
+
+export async function deleteIssue(caller, issueKey) {
+  return jiraWrite(caller, `/rest/api/3/issue/${encodeURIComponent(issueKey)}`, 'DELETE');
+}
+
+export async function deleteVersion(caller, versionId) {
+  return jiraWrite(caller, `/rest/api/3/version/${encodeURIComponent(versionId)}`, 'DELETE');
+}
+
+export const asUser = () => api.asUser();
+export const asApp = () => api.asApp();

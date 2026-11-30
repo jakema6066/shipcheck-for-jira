@@ -1,0 +1,222 @@
+// ShipCheck backend: one shared readiness computation serving the UI
+// (resolver), the Rovo agent actions and the MCP tools, plus the daily
+// snapshot trigger. No LLM calls anywhere; every number comes from live
+// Jira data, Forge Storage, or (best-effort) Teamwork Graph enrichment.
+
+import Resolver from '@forge/resolver';
+import { scoreReadiness, issueRisk } from './scoring.js';
+import {
+  asApp, asUser, getIssue, listIssuesInVersion, listVersions, resolveVersion,
+} from './jira.js';
+import { enrichIssues } from './twg.js';
+import {
+  getChecklist, getConfig, getSeedRecord, listDecisions, listSnapshots,
+  listSnapshotTargets, recordDecision, registerSnapshotTarget, saveConfig,
+  saveSnapshot, setChecklist,
+} from './storage.js';
+import { removeDemoRelease, seedDemoRelease } from './seeder.js';
+
+// Shared core: resolve the version, read live Jira scope, score it.
+// `caller` is asUser() for interactive calls, asApp() for the trigger.
+// TWG enrichment is best-effort and never throws; failures surface as
+// honest unknowns, never as silent green.
+export async function computeReadiness(caller, projectKey, versionRef, { cloudId = null, includeTwg = true } = {}) {
+  const version = await resolveVersion(caller, projectKey, versionRef);
+  const [issues, config, checklist] = await Promise.all([
+    listIssuesInVersion(caller, projectKey, version.id),
+    getConfig(projectKey),
+    getChecklist(projectKey, version.id),
+  ]);
+  let twgUnknowns = [];
+  let enrichment = { byKey: {}, status: 'not-requested', notes: [] };
+  if (includeTwg) {
+    try {
+      enrichment = await enrichIssues(issues, cloudId);
+      twgUnknowns = enrichment.notes.map((message) => ({ check: 'R8', message }));
+    } catch (e) {
+      enrichment = { byKey: {}, status: 'unavailable', notes: [`Teamwork Graph enrichment failed: ${e.message}`] };
+      twgUnknowns = [{ check: 'R8', message: enrichment.notes[0] }];
+    }
+  }
+  const result = scoreReadiness({ issues, config, checklist, version, twgUnknowns });
+  await registerSnapshotTarget(projectKey, version.id);
+  return {
+    ...result,
+    projectKey,
+    enrichment: {
+      status: enrichment.status,
+      notes: enrichment.notes,
+      byKey: enrichment.byKey,
+    },
+  };
+}
+
+function ctxOf(req) {
+  return req?.context || {};
+}
+
+const resolver = new Resolver();
+
+resolver.define('getVersions', async ({ payload }) => {
+  const versions = await listVersions(asUser(), payload.projectKey);
+  return versions.map((v) => ({ id: String(v.id), name: v.name, released: !!v.released, startDate: v.startDate || null, releaseDate: v.releaseDate || null }));
+});
+
+resolver.define('getReadiness', async (req) => {
+  const { projectKey, versionId, versionName } = req.payload;
+  return computeReadiness(asUser(), projectKey, { versionId, versionName }, { cloudId: ctxOf(req).cloudId, includeTwg: true });
+});
+
+resolver.define('getIssueRisk', async (req) => {
+  const { issueKey } = req.payload;
+  const caller = asUser();
+  const issue = await getIssue(caller, issueKey);
+  const version = (issue.fixVersions || [])[0] || null;
+  let allIssues = [issue];
+  let versionInfo = null;
+  let config = await getConfig(issueKey.split('-')[0]);
+  if (version) {
+    const projectKey = issueKey.split('-')[0];
+    versionInfo = await resolveVersion(caller, projectKey, { versionId: version.id });
+    allIssues = await listIssuesInVersion(caller, projectKey, version.id);
+    config = await getConfig(projectKey);
+  }
+  return issueRisk(issue, allIssues, {
+    issues: allIssues, config, version: versionInfo, now: Date.now(),
+  });
+});
+
+resolver.define('getConfig', async ({ payload }) => getConfig(payload.projectKey));
+resolver.define('saveConfig', async ({ payload }) => saveConfig(payload.projectKey, payload.patch));
+
+resolver.define('getChecklist', async ({ payload }) => getChecklist(payload.projectKey, payload.versionId));
+resolver.define('toggleChecklist', async (req) => {
+  const { projectKey, versionId, itemId, done } = req.payload;
+  const items = await getChecklist(projectKey, versionId);
+  const accountId = ctxOf(req).accountId || null;
+  const next = items.map((it) => (it.id === itemId
+    ? { ...it, done: !!done, doneBy: done ? accountId : null, doneAt: done ? new Date().toISOString() : null }
+    : it));
+  await setChecklist(projectKey, versionId, next);
+  return next;
+});
+
+resolver.define('recordDecision', async (req) => {
+  const { projectKey, versionId, decision, note, score, band } = req.payload;
+  if (decision !== 'go' && decision !== 'no-go') throw new Error('decision must be "go" or "no-go".');
+  return recordDecision(projectKey, versionId, {
+    decision, note, score, band, accountId: ctxOf(req).accountId,
+  });
+});
+resolver.define('listDecisions', async ({ payload }) => listDecisions(payload.projectKey, payload.versionId));
+
+resolver.define('getSnapshots', async ({ payload }) => listSnapshots(payload.projectKey, payload.versionId));
+resolver.define('takeSnapshot', async ({ payload }) => {
+  const result = await computeReadiness(asUser(), payload.projectKey, { versionId: payload.versionId }, { includeTwg: false });
+  const today = new Date().toISOString().slice(0, 10);
+  return saveSnapshot(payload.projectKey, payload.versionId, {
+    date: today, score: result.score, band: result.band, issueCount: result.issueCount,
+    totalPenalty: result.totalPenalty,
+    checks: result.checks.map((c) => ({ id: c.id, count: c.count, penalty: c.penalty })),
+  });
+});
+
+resolver.define('seedDemo', async (req) => seedDemoRelease(req.payload.projectKey, ctxOf(req).accountId));
+resolver.define('removeDemo', async ({ payload }) => removeDemoRelease(payload.projectKey));
+resolver.define('getSeedStatus', async ({ payload }) => {
+  const record = await getSeedRecord(payload.projectKey);
+  return record ? { seeded: true, ...record } : { seeded: false };
+});
+
+export const handler = resolver.getDefinitions();
+
+// --- Rovo agent / MCP actions (GET only) -----------------------------------
+// Rovo passes the declared inputs plus context { accountId, cloudId,
+// jira: { issueKey } } in the payload. Every handler answers plain JSON
+// the agent can cite, and says plainly when data could not be read.
+
+export async function getReadinessAction(payload) {
+  try {
+    const result = await computeReadiness(asUser(), payload.projectKey,
+      { versionId: payload.versionId, versionName: payload.versionName },
+      { cloudId: payload?.context?.cloudId, includeTwg: true });
+    return {
+      projectKey: payload.projectKey, version: result.version,
+      score: result.score, band: result.band, issueCount: result.issueCount,
+      checks: result.checks.map((c) => ({ id: c.id, name: c.name, count: c.count, penalty: c.penalty, issues: c.issues })),
+      unknowns: result.unknowns,
+      enrichmentStatus: result.enrichment.status,
+      enrichmentNotes: result.enrichment.notes,
+    };
+  } catch (e) {
+    return { error: `Could not compute readiness: ${e.message}` };
+  }
+}
+
+export async function listBlockersAction(payload) {
+  const result = await getReadinessAction(payload);
+  if (result.error) return result;
+  const blockers = result.checks.find((c) => c.id === 'R1');
+  return {
+    projectKey: payload.projectKey, version: result.version,
+    blockerCount: blockers.count, pointsCost: blockers.penalty,
+    blockers: blockers.issues, unknowns: result.unknowns,
+  };
+}
+
+export async function listUnownedAction(payload) {
+  const result = await getReadinessAction(payload);
+  if (result.error) return result;
+  const unowned = result.checks.find((c) => c.id === 'R2');
+  return {
+    projectKey: payload.projectKey, version: result.version,
+    unassignedCount: unowned.count, pointsCost: unowned.penalty,
+    unassigned: unowned.issues, unknowns: result.unknowns,
+  };
+}
+
+export async function getIssueRiskAction(payload) {
+  try {
+    const issueKey = String(payload.issueKey || payload?.context?.jira?.issueKey || '').trim().toUpperCase();
+    if (!issueKey) return { error: 'Which work item? Give me a key such as DEMO-1.' };
+    const caller = asUser();
+    const issue = await getIssue(caller, issueKey);
+    const projectKey = issueKey.split('-')[0];
+    const version = (issue.fixVersions || [])[0] || null;
+    let allIssues = [issue];
+    let versionInfo = null;
+    if (version) {
+      versionInfo = await resolveVersion(caller, projectKey, { versionId: version.id });
+      allIssues = await listIssuesInVersion(caller, projectKey, version.id);
+    }
+    const config = await getConfig(projectKey);
+    return issueRisk(issue, allIssues, { issues: allIssues, config, version: versionInfo, now: Date.now() });
+  } catch (e) {
+    return { error: `Could not read ${payload.issueKey || 'that issue'}: ${e.message}` };
+  }
+}
+
+// --- Daily snapshot trigger -------------------------------------------------
+// Runs as the app (no user session), so no TWG enrichment: the snapshot
+// records that honestly instead of pretending the graph was read.
+export async function dailySnapshot() {
+  const targets = await listSnapshotTargets();
+  const today = new Date().toISOString().slice(0, 10);
+  const results = [];
+  for (const { projectKey, versionId } of targets) {
+    try {
+      const result = await computeReadiness(asApp(), projectKey, { versionId }, { includeTwg: false });
+      await saveSnapshot(projectKey, versionId, {
+        date: today, score: result.score, band: result.band, issueCount: result.issueCount,
+        totalPenalty: result.totalPenalty,
+        checks: result.checks.map((c) => ({ id: c.id, count: c.count, penalty: c.penalty })),
+        note: 'Teamwork Graph enrichment is not available to scheduled snapshots (no user session).',
+      });
+      results.push({ projectKey, versionId, score: result.score, ok: true });
+    } catch (e) {
+      results.push({ projectKey, versionId, ok: false, error: e.message });
+    }
+  }
+  console.log(JSON.stringify({ trigger: 'daily-snapshot', date: today, results }));
+  return results;
+}
