@@ -295,7 +295,7 @@ function App() {
           <Button appearance="primary" onClick={seed} isDisabled={!!seedStatus?.seeded}>Load demo release (version 2.4)</Button>
           <Button appearance="danger" onClick={removeSeed} isDisabled={!seedStatus?.seeded}>Remove demo data</Button>
         </Inline>
-        <Text>The demo release scores 55 (No-go). Resolve the DEMO-1 blocker in Jira, come back, and watch the score move to 87 (Ship).</Text>
+        <Text>The demo release scores 58 (No-go). Resolve the DEMO-1 blocker in Jira, come back, and watch the score move to 87 (Ship).</Text>
       </Box>
       <Text>ShipCheck reads live Jira data as you — it never invents evidence. Where data cannot be assessed, it says so instead of showing green. No data leaves Atlassian.</Text>
       <Link href="https://developer.atlassian.com/platform/forge/">Built on Forge for Codegeist 2026</Link>
