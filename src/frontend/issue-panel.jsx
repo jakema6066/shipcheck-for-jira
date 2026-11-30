@@ -46,10 +46,14 @@ function App() {
           ))}
         </List>
       )}
-      <Text>
-        This issue costs its release {risk.contribution} readiness point{risk.contribution === 1 ? '' : 's'}.
-        Version score: {risk.versionScore} ({risk.versionBand}).
-      </Text>
+      {risk.versionScore == null ? (
+        <Text>This issue is not in a release version, so there is no version score or point cost to report — the flags above are for the issue alone.</Text>
+      ) : (
+        <Text>
+          This issue costs its release {risk.contribution} readiness point{risk.contribution === 1 ? '' : 's'}.
+          Version score: {risk.versionScore} ({risk.versionBand}).
+        </Text>
+      )}
       <Text>Open the ShipCheck tab on the project for the full dashboard, checklist, and go/no-go record.</Text>
     </Stack>
   );

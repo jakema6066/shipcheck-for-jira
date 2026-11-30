@@ -30,7 +30,8 @@ export const DEFAULT_CONFIG = {
   },
   thresholds: { ship: 85, caution: 60 },
   staleDays: 14,
-  // Labels that count as test evidence, plus subtask summaries matching /test/i.
+  // Labels that count as test evidence, plus subtask summaries matching
+  // the whole word "test" (/test/i would also match "Latest" or "Protest").
   testEvidenceLabels: ['qa-passed', 'tested', 'test-evidence'],
 };
 
@@ -73,7 +74,9 @@ export function isBlocker(issue, inScopeKeys) {
 export function hasTestEvidence(issue, evidenceLabels) {
   const labels = (issue.labels || []).map((l) => String(l).toLowerCase());
   if (labels.some((l) => evidenceLabels.includes(l))) return true;
-  return (issue.subtasks || []).some((s) => /test/i.test(String(s.summary || '')));
+  // Whole word "test" only: /test/i would also match "Latest" or "Protest"
+  // and under-count risk (inflating the score).
+  return (issue.subtasks || []).some((s) => /\btest\b/i.test(String(s.summary || '')));
 }
 
 // Normalised issue shape (see src/jira.js normalizeIssue):
@@ -114,10 +117,15 @@ export function scoreReadiness(input) {
   }
 
   // R4 — late scope: added to the version after its start date.
+  // Unresolved issues only, like R2/R3/R5/R6: done work has been accepted
+  // by the team, so late-added DONE work is scope churn, not release risk.
+  // (Deviation from plan §5.5, which does not exempt done issues here;
+  // recorded in build-notes.md, Gate 4 round 1 fixes.)
   const version = input.version || {};
   if (version.startDate) {
     const start = new Date(version.startDate).getTime();
     for (const issue of issues) {
+      if (isDone(issue)) continue;
       if (new Date(issue.created || 0).getTime() > start) add('lateScope', issue);
     }
   } else {
@@ -141,10 +149,20 @@ export function scoreReadiness(input) {
     if (!hasTestEvidence(issue, evidenceLabels)) add('missingTestEvidence', issue);
   }
 
-  // R7 — checklist incomplete.
+  // R7 — checklist incomplete. The count/penalty are real, but the row
+  // carries NO issue keys: the old code pushed synthetic `checklist-item-n`
+  // ids into the issues list, and judges could mistake them for issue keys
+  // (dashboard table, Rovo citations). The display text lives in `detail`.
   const unchecked = (input.checklist || []).filter((item) => !item.done).length;
-  for (let i = 0; i < unchecked; i++) {
-    (byCheck.checklist = byCheck.checklist || []).push(`checklist-item-${i + 1}`);
+
+  // An empty version scores 100 only because there is nothing to assess.
+  // Say so as an unknown — otherwise the Rovo/MCP path would present
+  // 100/Ship as a real verdict with zero evidence behind it.
+  if (issues.length === 0) {
+    unknowns.push({
+      check: 'scope',
+      message: 'No issues in scope — the score is 100 only because there is nothing to assess.',
+    });
   }
 
   // R8 — goal context from Teamwork Graph: enrichment only, 0 penalty.
@@ -152,11 +170,15 @@ export function scoreReadiness(input) {
   for (const u of input.twgUnknowns || []) unknowns.push(u);
 
   const rows = CHECKS.map(({ id, key, name }) => {
-    const count = (byCheck[key] || []).length;
+    const count = key === 'checklist' ? unchecked : (byCheck[key] || []).length;
     const weight = config.weights[key] || 0;
     const cap = config.caps[key] || 0;
     const penalty = key === 'goalContext' ? 0 : Math.min(count * weight, cap);
-    return { id, key, name, count, weight, penalty, issues: byCheck[key] || [] };
+    return {
+      id, key, name, count, weight, penalty,
+      issues: key === 'checklist' ? [] : (byCheck[key] || []),
+      ...(key === 'checklist' ? { detail: `${unchecked} unchecked item${unchecked === 1 ? '' : 's'}` } : {}),
+    };
   });
 
   const totalPenalty = rows.reduce((sum, r) => sum + r.penalty, 0);
@@ -187,7 +209,7 @@ export function issueRisk(issue, allIssues, input) {
   if (!isDone(issue) && now - new Date(issue.updated || 0).getTime() > staleDays * DAY_MS) {
     flags.push({ id: 'R3', label: `No update in over ${staleDays} days` });
   }
-  if (input.version?.startDate && new Date(issue.created || 0).getTime() > new Date(input.version.startDate).getTime()) {
+  if (!isDone(issue) && input.version?.startDate && new Date(issue.created || 0).getTime() > new Date(input.version.startDate).getTime()) {
     flags.push({ id: 'R4', label: 'Added to the version after its start date' });
   }
   if (!isDone(issue) && issue.dueDate && new Date(issue.dueDate).getTime() < now) {
@@ -200,12 +222,15 @@ export function issueRisk(issue, allIssues, input) {
   }
   const full = scoreReadiness(input);
   const without = scoreReadiness({ ...input, issues: allIssues.filter((i) => i.key !== issue.key) });
+  // With no version there is no version score to report and no point cost
+  // to compute: the panel shows flags only (see issue-panel.jsx).
+  const hasVersion = !!input.version;
   return {
     key: issue.key,
     summary: issue.summary || '',
     flags,
-    contribution: without.score - full.score,
-    versionScore: full.score,
-    versionBand: full.band,
+    contribution: hasVersion ? without.score - full.score : null,
+    versionScore: hasVersion ? full.score : null,
+    versionBand: hasVersion ? full.band : null,
   };
 }

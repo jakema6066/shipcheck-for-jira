@@ -114,6 +114,33 @@ export async function registerSnapshotTarget(projectKey, versionId) {
   return targets;
 }
 
+export async function unregisterSnapshotTarget(projectKey, versionId) {
+  const targets = (await storage.get('snapshot-targets')) || [];
+  const next = targets.filter((t) => !(t.projectKey === projectKey && t.versionId === String(versionId)));
+  await storage.set('snapshot-targets', next);
+  return next;
+}
+
+// Delete EVERYTHING stored for one version: the individual decision and
+// snapshot records (via their indexes) as well as the indexes, the
+// checklist, and the daily-trigger target. Deleting only the indexes
+// orphaned the records and left the trigger snapshotting a deleted
+// version every day (Gate 4 round 1, N-8).
+export async function clearVersionData(projectKey, versionId) {
+  const dIndex = (await storage.get(decisionsKey(projectKey, versionId))) || [];
+  for (const id of dIndex) {
+    try { await storage.delete(`decision:${projectKey}:${versionId}:${id}`); } catch (e) { /* already gone */ }
+  }
+  try { await storage.delete(decisionsKey(projectKey, versionId)); } catch (e) { /* already gone */ }
+  const sIndex = (await storage.get(snapshotsKey(projectKey, versionId))) || [];
+  for (const date of sIndex) {
+    try { await storage.delete(`snapshot:${projectKey}:${versionId}:${date}`); } catch (e) { /* already gone */ }
+  }
+  try { await storage.delete(snapshotsKey(projectKey, versionId)); } catch (e) { /* already gone */ }
+  try { await storage.delete(checklistKey(projectKey, versionId)); } catch (e) { /* already gone */ }
+  await unregisterSnapshotTarget(projectKey, versionId);
+}
+
 export async function listSnapshotTargets() {
   return (await storage.get('snapshot-targets')) || [];
 }

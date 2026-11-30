@@ -6,7 +6,8 @@
 import { makeResolver } from '@forge/resolver';
 import { scoreReadiness, issueRisk } from './scoring.js';
 import {
-  asApp, getIssue, listIssuesInVersion, listVersions, resolveVersion,
+  asApp, getIssue, getSiteBaseUrl, getUserDisplayName, listIssuesInVersion,
+  listVersions, projectKeyOf, resolveVersion,
 } from './jira.js';
 import { enrichIssues } from './twg.js';
 import {
@@ -20,8 +21,11 @@ import { removeDemoRelease, seedDemoRelease } from './seeder.js';
 // All Jira calls run as the app (asApp) — see jira.js header for why
 // asUser() is not used. TWG enrichment is best-effort and never throws;
 // failures surface as honest unknowns, never as silent green.
-export async function computeReadiness(caller, projectKey, versionRef, { cloudId = null, includeTwg = true } = {}) {
+// `returnIssues` adds the normalised issues (for Rovo/MCP payloads that
+// cite assignees and links); the dashboard resolver strips them again.
+export async function computeReadiness(caller, projectKey, versionRef, { cloudId = null, includeTwg = true, returnIssues = false } = {}) {
   const version = await resolveVersion(caller, projectKey, versionRef);
+  const now = Date.now();
   const [issues, config, checklist] = await Promise.all([
     listIssuesInVersion(caller, projectKey, version.id),
     getConfig(projectKey),
@@ -30,15 +34,22 @@ export async function computeReadiness(caller, projectKey, versionRef, { cloudId
   let twgUnknowns = [];
   let enrichment = { byKey: {}, status: 'not-requested', notes: [] };
   if (includeTwg) {
+    // Score once to find the flagged issues, then enrich ONLY those: the
+    // dashboard renders TWG context for flagged issues only, and
+    // enriching every issue in a large version used to cost 100+
+    // sequential GraphQL calls before the dashboard could render at all.
+    const firstPass = scoreReadiness({ issues, config, checklist, version, twgUnknowns: [], now });
+    const flaggedKeys = new Set(firstPass.checks.filter((c) => c.count > 0 && c.id !== 'R8').flatMap((c) => c.issues));
+    const flaggedIssues = issues.filter((i) => flaggedKeys.has(i.key));
     try {
-      enrichment = await enrichIssues(issues, cloudId);
+      enrichment = await enrichIssues(flaggedIssues, cloudId);
       twgUnknowns = enrichment.notes.map((message) => ({ check: 'R8', message }));
     } catch (e) {
       enrichment = { byKey: {}, status: 'unavailable', notes: [`Teamwork Graph enrichment failed: ${e.message}`] };
       twgUnknowns = [{ check: 'R8', message: enrichment.notes[0] }];
     }
   }
-  const result = scoreReadiness({ issues, config, checklist, version, twgUnknowns });
+  const result = scoreReadiness({ issues, config, checklist, version, twgUnknowns, now });
   await registerSnapshotTarget(projectKey, version.id);
   return {
     ...result,
@@ -48,6 +59,7 @@ export async function computeReadiness(caller, projectKey, versionRef, { cloudId
       notes: enrichment.notes,
       byKey: enrichment.byKey,
     },
+    ...(returnIssues ? { issues } : {}),
   };
 }
 
@@ -78,13 +90,13 @@ export const handler = makeResolver({
     const version = (issue.fixVersions || [])[0] || null;
     let allIssues = [issue];
     let versionInfo = null;
-    let config = await getConfig(issueKey.split('-')[0]);
+    const projectKey = projectKeyOf(issueKey);
+    let config = await getConfig(projectKey);
     // The panel's "version score" must match the dashboard: scoreReadiness
     // counts the checklist (R7), so pass the real checklist — omitting it
     // silently scores R7 as 0 and the panel showed 61 vs the dashboard 58.
     let checklist;
     if (version) {
-      const projectKey = issueKey.split('-')[0];
       versionInfo = await resolveVersion(caller, projectKey, { versionId: version.id });
       allIssues = await listIssuesInVersion(caller, projectKey, version.id);
       config = await getConfig(projectKey);
@@ -112,13 +124,33 @@ export const handler = makeResolver({
   },
 
   recordDecision: async (req) => {
-    const { projectKey, versionId, decision, note, score, band } = req.payload;
+    const { projectKey, versionId, decision, note } = req.payload;
     if (decision !== 'go' && decision !== 'no-go') throw new Error('decision must be "go" or "no-go".');
+    // Score and band are recomputed server-side: a client-supplied score
+    // could record a decision at a score the version never had. The signer
+    // is the invoking user from the resolver context, never a client field.
+    const current = await computeReadiness(asApp(), projectKey, { versionId }, { includeTwg: false });
     return recordDecision(projectKey, versionId, {
-      decision, note, score, band, accountId: ctxOf(req).accountId,
+      decision, note, score: current.score, band: current.band, accountId: ctxOf(req).accountId,
     });
   },
-  listDecisions: async ({ payload }) => listDecisions(payload.projectKey, payload.versionId),
+  listDecisions: async ({ payload }) => {
+    // Enrich the audit trail with signer names: the stored accountId alone
+    // is opaque to any reader. Unresolvable ids fall back to a truncated id.
+    const decisions = await listDecisions(payload.projectKey, payload.versionId);
+    const caller = asApp();
+    const names = new Map();
+    for (const d of decisions) {
+      if (d.signedBy && !names.has(d.signedBy)) {
+        names.set(d.signedBy, await getUserDisplayName(caller, d.signedBy));
+      }
+    }
+    return decisions.map((d) => ({
+      ...d,
+      signedByName: (d.signedBy && names.get(d.signedBy))
+        || (d.signedBy ? `${d.signedBy.slice(0, 8)}…` : null),
+    }));
+  },
 
   getSnapshots: async ({ payload }) => listSnapshots(payload.projectKey, payload.versionId),
   takeSnapshot: async (req) => {
@@ -132,7 +164,7 @@ export const handler = makeResolver({
   },
 
   seedDemo: async (req) => seedDemoRelease(req.payload.projectKey, ctxOf(req).accountId),
-  removeDemo: async ({ payload }) => removeDemoRelease(payload.projectKey),
+  removeDemo: async (req) => removeDemoRelease(req.payload.projectKey, ctxOf(req).accountId),
   getSeedStatus: async ({ payload }) => {
     const record = await getSeedRecord(payload.projectKey);
     return record ? { seeded: true, ...record } : { seeded: false };
@@ -148,11 +180,29 @@ export async function getReadinessAction(payload) {
   try {
     const result = await computeReadiness(asApp(), payload.projectKey,
       { versionId: payload.versionId, versionName: payload.versionName },
-      { cloudId: payload?.context?.cloudId, includeTwg: true });
+      { cloudId: payload?.context?.cloudId, includeTwg: true, returnIssues: true });
+    const baseUrl = await getSiteBaseUrl(asApp());
+    const byKey = new Map((result.issues || []).map((i) => [i.key, i]));
+    // One citable reference per issue: key, summary, owner and browse link.
+    // (The R7 checklist row carries detail text and an empty issues list,
+    // so no synthetic "checklist-item-n" key can ever be cited.)
+    const ref = (key) => {
+      const issue = byKey.get(key);
+      return {
+        key,
+        summary: issue?.summary || null,
+        assignee: issue?.assignee ? { accountId: issue.assignee, displayName: issue.assigneeName || null } : null,
+        webUrl: baseUrl ? `${baseUrl}/browse/${key}` : null,
+      };
+    };
     return {
       projectKey: payload.projectKey, version: result.version,
       score: result.score, band: result.band, issueCount: result.issueCount,
-      checks: result.checks.map((c) => ({ id: c.id, name: c.name, count: c.count, penalty: c.penalty, issues: c.issues })),
+      checks: result.checks.map((c) => ({
+        id: c.id, name: c.name, count: c.count, penalty: c.penalty,
+        issues: c.issues.map(ref),
+        ...(c.detail ? { detail: c.detail } : {}),
+      })),
       unknowns: result.unknowns,
       enrichmentStatus: result.enrichment.status,
       enrichmentNotes: result.enrichment.notes,
@@ -190,7 +240,7 @@ export async function getIssueRiskAction(payload) {
     if (!issueKey) return { error: 'Which work item? Give me a key such as DEMO-1.' };
     const caller = asApp();
     const issue = await getIssue(caller, issueKey);
-    const projectKey = issueKey.split('-')[0];
+    const projectKey = projectKeyOf(issueKey);
     const version = (issue.fixVersions || [])[0] || null;
     let allIssues = [issue];
     let versionInfo = null;
@@ -201,9 +251,39 @@ export async function getIssueRiskAction(payload) {
       checklist = await getChecklist(projectKey, version.id);
     }
     const config = await getConfig(projectKey);
-    return issueRisk(issue, allIssues, { issues: allIssues, config, version: versionInfo, now: Date.now(), ...(checklist ? { checklist } : {}) });
+    const risk = issueRisk(issue, allIssues, { issues: allIssues, config, version: versionInfo, now: Date.now(), ...(checklist ? { checklist } : {}) });
+    const baseUrl = await getSiteBaseUrl(caller);
+    return {
+      ...risk,
+      assignee: issue.assignee ? { accountId: issue.assignee, displayName: issue.assigneeName || null } : null,
+      webUrl: baseUrl ? `${baseUrl}/browse/${issue.key}` : null,
+    };
   } catch (e) {
     return { error: `Could not read ${payload.issueKey || 'that issue'}: ${e.message}` };
+  }
+}
+
+// Trend action behind the "What changed since yesterday?" starter:
+// daily snapshots (dashboard "Snapshot now" or the daily trigger) for one
+// version, newest last, with the latest score move spelled out.
+export async function getTrendAction(payload) {
+  try {
+    const caller = asApp();
+    const version = await resolveVersion(caller, payload.projectKey, { versionId: payload.versionId, versionName: payload.versionName });
+    const snapshots = await listSnapshots(payload.projectKey, version.id);
+    const latest = snapshots[snapshots.length - 1] || null;
+    const previous = snapshots.length > 1 ? snapshots[snapshots.length - 2] : null;
+    return {
+      projectKey: payload.projectKey,
+      version: { id: version.id, name: version.name },
+      snapshots: snapshots.map((s) => ({ date: s.date, score: s.score, band: s.band, issueCount: s.issueCount, totalPenalty: s.totalPenalty })),
+      latest: latest ? { date: latest.date, score: latest.score, band: latest.band } : null,
+      previous: previous ? { date: previous.date, score: previous.score, band: previous.band } : null,
+      delta: latest && previous ? latest.score - previous.score : null,
+      note: snapshots.length === 0 ? 'No snapshots yet — take one from the dashboard ("Snapshot now") or wait for the daily snapshot.' : null,
+    };
+  } catch (e) {
+    return { error: `Could not read the trend: ${e.message}` };
   }
 }
 

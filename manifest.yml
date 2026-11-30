@@ -29,6 +29,7 @@ modules:
         - list-blockers
         - list-unowned
         - get-issue-risk
+        - get-trend
   action:
     - key: get-readiness
       name: Get release readiness
@@ -114,6 +115,30 @@ modules:
           type: string
           required: true
           description: The Jira issue key, for example DEMO-12.
+    - key: get-trend
+      name: Get readiness trend
+      function: get-trend-fn
+      actionVerb: GET
+      description: |
+        Returns the daily readiness snapshots for a Jira version — score and
+        band over time — so you can answer what changed since yesterday.
+        Snapshots come from the dashboard ("Snapshot now") or the daily trigger.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: The Jira project key, for example DEMO.
+        versionId:
+          title: Version id
+          type: string
+          required: false
+          description: The numeric Jira version id. Use this or versionName.
+        versionName:
+          title: Version name
+          type: string
+          required: false
+          description: The version name, for example 2.4. Use this or versionId.
   rovo:mcp:
     - key: shipcheck-mcp
       name: ShipCheck MCP
@@ -122,6 +147,7 @@ modules:
         - list-blockers
         - list-unowned
         - get-issue-risk
+        - get-trend
   scheduledTrigger:
     - key: daily-snapshot
       function: daily-snapshot-fn
@@ -137,6 +163,8 @@ modules:
       handler: index.listUnownedAction
     - key: get-issue-risk-fn
       handler: index.getIssueRiskAction
+    - key: get-trend-fn
+      handler: index.getTrendAction
     - key: daily-snapshot-fn
       handler: index.dailySnapshot
 resources:
@@ -151,10 +179,11 @@ permissions:
     - read:jira-work
     - write:jira-work
     - manage:jira-project
+    # read:jira-user is used by the listDecisions resolver to show signer
+    # display names in the go/no-go audit trail (Gate 4 round 1, I-6).
     - read:jira-user
     - storage:app
     - read:graph:issue:jira
-    - read:graph:issue-status:jira
     - read:graph:user:atlassian
     - read:graph:team:atlassian
     - read:graph:goal:atlassian

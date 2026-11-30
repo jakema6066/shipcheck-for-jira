@@ -14,12 +14,16 @@ readiness questions from the same data.
 
 ## What data the app accesses
 
-Only the Jira data you can already see in the project where the app is
-opened: projects, versions, issues, and the account IDs of assignees and
-people who sign decisions. The app reads this through Atlassian's Forge
-APIs, only when you open it or invoke one of its actions. Teamwork Graph
-enrichment (owning teams, goal links) is read the same way, only if your
-site provides it.
+The app reads the project's Jira data — projects, versions, issues, and
+the account IDs of assignees and people who sign decisions — with the
+permissions granted when the app was installed. It sees the project's
+shared scope, not each viewer's personal permissions: an issue a viewer
+could not personally see may still be counted if it is in the project's
+scope. The app reads this through Atlassian's Forge APIs, only when you
+open it or invoke one of its actions. Teamwork Graph enrichment (owning
+teams, goal links) is read the same way, only if your site provides it.
+Signer names shown in the decision history are resolved from account IDs
+through the Jira user API.
 
 ## What data the app stores
 
@@ -38,9 +42,11 @@ exports nothing.
 
 ## Deleting your data
 
-Use "Remove demo data" in the app to delete the seeded demo release.
-Uninstalling the app removes its Forge Storage data. For anything else,
-contact the developer below.
+Use "Remove demo data" in the app to delete the seeded demo release
+(version, issues, checklist, decisions and snapshots stored for it) —
+only the user who loaded the demo can remove it. Uninstalling the app
+removes its Forge Storage data. For anything else, contact the developer
+below.
 
 ## Contact
 

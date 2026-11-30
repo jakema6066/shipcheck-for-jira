@@ -63,6 +63,41 @@ async function jiraGet(caller, url, label) {
   return res.json();
 }
 
+// Project key of an issue key, normalised once here so every caller
+// agrees: "demo-12" and "DEMO-12" are the same project; project keys may
+// contain digits (PROJ2-123), so split on the first hyphen only.
+export function projectKeyOf(issueKey) {
+  return String(issueKey || '').trim().toUpperCase().split('-')[0];
+}
+
+// The site's base URL (for browse links in Rovo/MCP payloads), from the
+// Jira serverInfo endpoint — the resolver context does not carry a site
+// URL. Cached after the first successful read: it is constant per site.
+let cachedBaseUrl;
+export async function getSiteBaseUrl(caller) {
+  if (cachedBaseUrl) return cachedBaseUrl;
+  try {
+    const info = await jiraGet(caller, route`/rest/api/3/serverInfo`, 'server info');
+    if (info?.baseUrl) cachedBaseUrl = info.baseUrl;
+    return cachedBaseUrl || null;
+  } catch (e) {
+    return null; // callers render webUrl: null and the prompt covers it
+  }
+}
+
+// Display name for an account id (decision signers). Never throws:
+// unknown ids render as a truncated account id in the UI instead.
+// Uses the read:jira-user scope — that is why the scope is declared.
+export async function getUserDisplayName(caller, accountId) {
+  if (!accountId) return null;
+  try {
+    const data = await jiraGet(caller, route`/rest/api/3/user?accountId=${accountId}`, 'get user');
+    return data?.displayName || null;
+  } catch (e) {
+    return null;
+  }
+}
+
 export async function listVersions(caller, projectKey) {
   const data = await jiraGet(caller, route`/rest/api/3/project/${projectKey}/version`, 'list versions');
   // The versions endpoint normally returns a bare array, but tolerate the

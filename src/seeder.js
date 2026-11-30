@@ -17,9 +17,8 @@ import {
 } from './jira.js';
 import { DEMO_CHECKLIST_DONE, DEMO_ISSUES, DEMO_VERSION_NAME, demoVersion } from './seed-data.js';
 import {
-  clearSeedRecord, getSeedRecord, setChecklist, setSeedRecord,
+  clearSeedRecord, clearVersionData, getSeedRecord, setChecklist, setSeedRecord,
 } from './storage.js';
-import { kvs as storage } from '@forge/kvs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -49,7 +48,10 @@ export async function seedDemoRelease(projectKey, accountId) {
   const versionSpec = demoVersion(nowMs);
   const version = await createVersion(caller, project.id, DEMO_VERSION_NAME, versionSpec.startDate, versionSpec.releaseDate);
   const versionId = String(version.id);
-  const record = { versionId, versionName: DEMO_VERSION_NAME, issueKeys: [], createdAt: new Date(nowMs).toISOString() };
+  // seededBy: only the user who loaded the demo may remove it (I-5).
+  // Records seeded before this field existed have no seededBy and may be
+  // removed by anyone — legacy data must stay removable.
+  const record = { versionId, versionName: DEMO_VERSION_NAME, issueKeys: [], seededBy: accountId || null, createdAt: new Date(nowMs).toISOString() };
   await setSeedRecord(projectKey, record);
 
   const createdKeys = [];
@@ -81,21 +83,27 @@ export async function seedDemoRelease(projectKey, accountId) {
   return { ok: true, versionId, versionName: DEMO_VERSION_NAME, issueKeys: createdKeys, note: `Demo release ${DEMO_VERSION_NAME} created: ${createdKeys.length} issues. Expected readiness score is 58 (No-go).` };
 }
 
-export async function removeDemoRelease(projectKey) {
+export async function removeDemoRelease(projectKey, accountId) {
   const caller = asApp();
   const record = await getSeedRecord(projectKey);
   if (!record) return { ok: false, error: `No ShipCheck demo data found in ${projectKey}.` };
+  // Only the seeder may remove the demo (a real viewer-permission check is
+  // impossible on this stack — asUser is dead — so the seed record itself
+  // is the guard; see README "Permissions & write actions").
+  if (record.seededBy && accountId && record.seededBy !== accountId) {
+    return { ok: false, error: 'Only the user who loaded this demo data can remove it. Ask them to click "Remove demo data", or delete the version and its issues in Jira directly.' };
+  }
   const errors = [];
   // Delete issues first (a version with issues cannot be deleted).
   for (const key of [...record.issueKeys].reverse()) {
     try { await deleteIssue(caller, key); } catch (e) { errors.push(`${key}: ${e.message}`); }
   }
   try { await deleteVersion(caller, record.versionId); } catch (e) { errors.push(`version: ${e.message}`); }
-  // Remove the checklist / snapshots / decisions stored for the demo version.
-  try { await storage.delete(`checklist:${projectKey}:${record.versionId}`); } catch (e) { /* already gone */ }
-  try { await storage.delete(`snapshots:${projectKey}:${record.versionId}`); } catch (e) { /* already gone */ }
-  try { await storage.delete(`decisions:${projectKey}:${record.versionId}`); } catch (e) { /* already gone */ }
+  // Remove every stored record for the demo version — decisions, snapshots
+  // (individual records, not just their indexes), the checklist, and the
+  // daily-trigger target — so nothing orphaned keeps erroring in forge logs.
+  await clearVersionData(projectKey, record.versionId);
   await clearSeedRecord(projectKey);
   if (errors.length) return { ok: false, error: `Demo data partly removed. Leftovers: ${errors.join('; ')}` };
-  return { ok: true, note: `Demo release ${record.versionName} removed (${record.issueKeys.length} issues, version, checklist).` };
+  return { ok: true, note: `Demo release ${record.versionName} removed (${record.issueKeys.length} issues, version, checklist, decisions and snapshots).` };
 }

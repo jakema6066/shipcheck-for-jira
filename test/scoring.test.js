@@ -1,6 +1,8 @@
 // Unit tests for the ShipCheck scoring engine (src/scoring.js) and the
 // demo-data definition (src/seed-data.js). Pure Node, no Forge runtime:
-//   node --test test/
+//   npm test   (== node --test test/scoring.test.js)
+// Note: bare `node --test test` does NOT work — Node treats the directory
+// path as a module to execute. Use npm test.
 // The scorer must be deterministic and pure — same inputs, same output.
 
 import test from 'node:test';
@@ -58,11 +60,13 @@ test('bands: 85 Ship, 84 Caution, 60 Caution, 59 No-go', () => {
   assert.equal(bandFor(0), 'No-go');
 });
 
-test('empty version with a start date scores 100 Ship with no unknowns', () => {
+test('empty version with a start date scores 100 Ship — but says so as an unknown', () => {
   const r = scoreReadiness({ issues: [], config: {}, checklist: checklist(), version: version(), now: T0 });
   assert.equal(r.score, 100);
   assert.equal(r.band, 'Ship');
-  assert.equal(r.unknowns.length, 0);
+  // 100 with nothing to assess is not a real verdict: one honest unknown.
+  assert.equal(r.unknowns.length, 1);
+  assert.equal(r.unknowns[0].check, 'scope');
   assert.ok(r.checks.every((c) => c.penalty === 0));
 });
 
@@ -116,18 +120,38 @@ test('blocker penalty caps at 45 (R1)', () => {
   assert.equal(r1.penalty, 45);
 });
 
-test('done issues are exempt from R2/R3/R5/R6 (accepted work is not release risk)', () => {
+test('done issues are exempt from R2/R3/R4/R5/R6 (accepted work is not release risk)', () => {
   const done = issue({
     key: 'D-1', status: 'Done', statusCategory: 'done', assignee: null,
-    updated: iso(T0 - 30 * DAY), dueDate: iso(T0 - DAY), labels: [],
+    updated: iso(T0 - 30 * DAY), created: iso(T0 - DAY), // created AFTER the version start: would count for R4 if not exempt
+    dueDate: iso(T0 - DAY), labels: [],
   });
   const r = scoreReadiness({ issues: [done], config: {}, checklist: checklist(), version: version(), now: T0 });
   const byId = Object.fromEntries(r.checks.map((c) => [c.id, c]));
   assert.equal(byId.R2.count, 0);
   assert.equal(byId.R3.count, 0);
+  assert.equal(byId.R4.count, 0);
   assert.equal(byId.R5.count, 0);
   assert.equal(byId.R6.count, 0);
   assert.equal(r.score, 100);
+});
+
+test('R6 test evidence matches the whole word "test", not substrings', () => {
+  const latest = issue({ key: 'L-1', labels: [], subtasks: [{ key: 'L-2', summary: 'Latest results' }] });
+  const protest = issue({ key: 'P-1', labels: [], subtasks: [{ key: 'P-2', summary: 'Protest handling' }] });
+  const real = issue({ key: 'T-1', labels: [], subtasks: [{ key: 'T-2', summary: 'Test the payment flow' }] });
+  const r = scoreReadiness({ issues: [latest, protest, real], config: {}, checklist: checklist(), version: version(), now: T0 });
+  const r6 = r.checks.find((c) => c.id === 'R6');
+  assert.deepEqual(r6.issues, ['L-1', 'P-1']); // "Latest"/"Protest" are NOT test evidence
+});
+
+test('R7 row carries detail text and no issue keys', () => {
+  const r = scoreReadiness({ issues: [issue()], config: {}, checklist: checklist([true, true, false, false]), version: version(), now: T0 });
+  const r7 = r.checks.find((c) => c.id === 'R7');
+  assert.equal(r7.count, 2);
+  assert.equal(r7.penalty, 6);
+  assert.deepEqual(r7.issues, []);
+  assert.equal(r7.detail, '2 unchecked items');
 });
 
 test('issueRisk: the flagship blocker costs 29 points and carries 4 flags', () => {
@@ -138,6 +162,15 @@ test('issueRisk: the flagship blocker costs 29 points and carries 4 flags', () =
   assert.equal(risk.contribution, 29);
   assert.equal(risk.versionScore, 58);
   assert.deepEqual(risk.flags.map((f) => f.id), ['R1', 'R2', 'R5', 'R6']);
+});
+
+test('issueRisk: an issue in no version has flags only — no version score, no point cost', () => {
+  const lone = issue({ key: 'LONE-1', assignee: null, dueDate: iso(T0 - DAY), labels: [] });
+  const risk = issueRisk(lone, [lone], { issues: [lone], config: {}, checklist: checklist(), version: null, now: T0 });
+  assert.equal(risk.versionScore, null);
+  assert.equal(risk.versionBand, null);
+  assert.equal(risk.contribution, null);
+  assert.deepEqual(risk.flags.map((f) => f.id), ['R2', 'R5', 'R6']);
 });
 
 test('scorer is deterministic: same input, byte-identical output', () => {

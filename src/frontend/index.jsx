@@ -37,7 +37,9 @@ function RiskTable({ readiness }) {
       { content: `${c.id} — ${c.name}` },
       { content: String(c.count) },
       { content: `-${c.penalty}` },
-      { content: c.issues.length ? c.issues.slice(0, 8).join(', ') + (c.issues.length > 8 ? ` (+${c.issues.length - 8} more)` : '') : '—' },
+      // R7 carries detail text ("1 unchecked item") and an empty issues
+      // list — never a synthetic key a judge could try to open as an issue.
+      { content: c.detail ? c.detail : (c.issues.length ? c.issues.slice(0, 8).join(', ') + (c.issues.length > 8 ? ` (+${c.issues.length - 8} more)` : '') : '—') },
     ],
   }));
   return (
@@ -52,7 +54,14 @@ function TwgSection({ readiness }) {
   if (!readiness) return null;
   const enr = readiness.enrichment;
   const flagged = readiness.checks.filter((c) => c.count > 0 && c.id !== 'R8');
-  const flaggedKeys = [...new Set(flagged.flatMap((c) => c.issues))].filter((k) => /^[A-Z]+-\d+$/.test(k));
+  const flaggedKeys = [...new Set(flagged.flatMap((c) => c.issues))].filter((k) => /^[A-Z0-9]+-\d+$/.test(k));
+  // Status 'ok' with no teams/goals anywhere is a real answer from the
+  // graph, not a failure — but per-issue "unknown / none" reads as broken.
+  // Say so in one explicit line instead.
+  const allEmpty = flaggedKeys.length > 0 && flaggedKeys.every((key) => {
+    const ctx = enr.byKey[key] || { teams: [], goals: [] };
+    return ctx.teams.length === 0 && ctx.goals.length === 0;
+  });
   return (
     <Box>
       <Heading size="medium">Team &amp; goal context (Teamwork Graph)</Heading>
@@ -67,7 +76,12 @@ function TwgSection({ readiness }) {
           {enr.notes.map((n, i) => (<Text key={i}>• {n}</Text>))}
         </SectionMessage>
       )}
-      {enr.status === 'ok' && flaggedKeys.length > 0 && (
+      {enr.status === 'ok' && allEmpty && (
+        <SectionMessage title="Teamwork Graph answered — nothing linked" appearance="information">
+          <Text>Teamwork Graph answered: no teams or goals are linked to these issues on this site. Create a team and link a goal to an issue (see the testing instructions) and the enrichment shows up here.</Text>
+        </SectionMessage>
+      )}
+      {enr.status === 'ok' && !allEmpty && flaggedKeys.length > 0 && (
         <List>
           {flaggedKeys.map((key) => {
             const ctx = enr.byKey[key] || { teams: [], goals: [] };
@@ -100,6 +114,8 @@ function App() {
   const [message, setMessage] = useState(null);
   const [note, setNote] = useState('');
   const [staleDays, setStaleDays] = useState('14');
+  const [confirmSeed, setConfirmSeed] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
 
   async function loadVersions() {
     try {
@@ -156,9 +172,10 @@ function App() {
 
   async function signDecision(decision) {
     if (!readiness) return;
+    // Score/band are NOT sent: the backend recomputes them when recording,
+    // so a decision can never be stored at a score the version never had.
     await invoke('recordDecision', {
       projectKey, versionId: selectedVersionId, decision, note,
-      score: readiness.score, band: readiness.band,
     });
     setNote('');
     setMessage(`Signed ${decision.toUpperCase()} at score ${readiness.score} (${readiness.band}).`);
@@ -176,6 +193,7 @@ function App() {
 
   async function seed() {
     setMessage(null);
+    setConfirmSeed(false);
     const res = await invoke('seedDemo', { projectKey });
     if (res.ok) {
       setMessage(res.note);
@@ -187,6 +205,7 @@ function App() {
 
   async function removeSeed() {
     setMessage(null);
+    setConfirmRemove(false);
     const res = await invoke('removeDemo', { projectKey });
     if (res.ok) {
       setMessage(res.note);
@@ -271,7 +290,7 @@ function App() {
           {decisions.length > 0 && (
             <List>
               {decisions.map((d) => (
-                <ListItem key={d.id}><Text>{d.decision.toUpperCase()} · score {d.score} ({d.band}) · {new Date(d.signedAt).toLocaleString()}{d.note ? ` · ${d.note}` : ''}</Text></ListItem>
+                <ListItem key={d.id}><Text>{d.decision.toUpperCase()} · score {d.score} ({d.band}) · signed by {d.signedByName || 'unknown'} · {new Date(d.signedAt).toLocaleString()}{d.note ? ` · ${d.note}` : ''}</Text></ListItem>
               ))}
             </List>
           )}
@@ -284,20 +303,42 @@ function App() {
           <Textfield name="stale-days" value={staleDays} onChange={(e) => setStaleDays(e.target.value)} />
           <Button onClick={saveSettings}>Save settings</Button>
         </Inline>
-        <Text>Bands: Ship ≥ {config?.thresholds?.ship ?? 85} · Caution {config?.thresholds?.caution ?? 60}–{(config?.thresholds?.ship ?? 85) - 1} · No-go &lt; {config?.thresholds?.caution ?? 60}. Weights are tunable per project in a future settings screen.</Text>
+        <Text>Bands: Ship ≥ {config?.thresholds?.ship ?? 85} · Caution {config?.thresholds?.caution ?? 60}–{(config?.thresholds?.ship ?? 85) - 1} · No-go &lt; {config?.thresholds?.caution ?? 60}. Weights and thresholds are tunable per project via the configuration API; this screen exposes the stale window only.</Text>
       </Box>
       <Box>
         <Heading size="medium">Demo data</Heading>
         {seedStatus?.seeded
           ? (<Text>Demo release {seedStatus.versionName} is loaded ({seedStatus.issueKeys.length} issues).</Text>)
           : (<Text>No demo data in this project.</Text>)}
+        {confirmSeed && (
+          <Box>
+            <SectionMessage title="Load the demo release?" appearance="warning">
+              <Text>This will create version 2.4 and 14 issues in this project, as the app (any project viewer can do this — see the README note on permissions). Only the seeded items are ever deleted by “Remove demo data”.</Text>
+            </SectionMessage>
+            <Inline space="space.100">
+              <Button appearance="primary" onClick={seed}>Yes, create the demo release</Button>
+              <Button appearance="subtle" onClick={() => setConfirmSeed(false)}>Cancel</Button>
+            </Inline>
+          </Box>
+        )}
+        {confirmRemove && (
+          <Box>
+            <SectionMessage title="Remove the demo data?" appearance="warning">
+              <Text>This will delete version {seedStatus?.versionName} and its {seedStatus?.issueKeys.length} seeded issues, plus the demo checklist, decisions and snapshots stored for it. Only the user who loaded the demo can remove it.</Text>
+            </SectionMessage>
+            <Inline space="space.100">
+              <Button appearance="danger" onClick={removeSeed}>Yes, remove the demo data</Button>
+              <Button appearance="subtle" onClick={() => setConfirmRemove(false)}>Cancel</Button>
+            </Inline>
+          </Box>
+        )}
         <Inline space="space.100">
-          <Button appearance="primary" onClick={seed} isDisabled={!!seedStatus?.seeded}>Load demo release (version 2.4)</Button>
-          <Button appearance="danger" onClick={removeSeed} isDisabled={!seedStatus?.seeded}>Remove demo data</Button>
+          <Button appearance="primary" onClick={() => setConfirmSeed(true)} isDisabled={!!seedStatus?.seeded}>Load demo release (version 2.4)</Button>
+          <Button appearance="danger" onClick={() => setConfirmRemove(true)} isDisabled={!seedStatus?.seeded}>Remove demo data</Button>
         </Inline>
         <Text>The demo release scores 58 (No-go). Resolve the flagship blocker in Jira, come back, and watch the score move to 87 (Ship).</Text>
       </Box>
-      <Text>ShipCheck reads live Jira data as you — it never invents evidence. Where data cannot be assessed, it says so instead of showing green. No data leaves Atlassian.</Text>
+      <Text>ShipCheck reads live Jira data with the permissions granted when the app was installed — the project&apos;s shared scope, not each viewer&apos;s personal permissions. It never invents evidence: where data cannot be assessed, it says so instead of showing green. No data leaves Atlassian.</Text>
       <Link href="https://developer.atlassian.com/platform/forge/">Built on Forge for Codegeist 2026</Link>
     </Stack>
   );

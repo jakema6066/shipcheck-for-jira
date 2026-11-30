@@ -23,6 +23,29 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const userAri = (accountId) => `ari:cloud:identity::user/${accountId}`;
 export const workItemAri = (cloudId, issueId) => `ari:cloud:jira:${cloudId}:issue/${issueId}`;
 
+// Max enrichment calls in flight at once, and max issues enriched per
+// dashboard load. The dashboard renders TWG context for flagged issues
+// only, so the caller passes that subset; the caps keep a 100-issue
+// version from timing out the Forge invocation.
+export const TWG_CONCURRENCY = 5;
+export const MAX_ENRICH_ISSUES = 50;
+
+// Run fn over items with at most `limit` calls in flight; results keep
+// input order. Rejections are caught by fn itself (twgAll never throws),
+// so this never rejects either.
+async function mapWithConcurrency(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i], i);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 // One GraphQL call as the user, with up to 3 retries on transient errors.
 // Answers { ok, data, error, ms } and never throws.
 export async function twg(opName, query, variables) {
@@ -87,7 +110,10 @@ export const Q = {
   }`,
 };
 
-// Enrichment for a list of normalised issues.
+// Enrichment for a list of normalised issues — pass ONLY the flagged
+// subset: the dashboard renders TWG context for flagged issues only, and
+// enriching every issue in a large version used to cost 100+ sequential
+// GraphQL calls before the dashboard could render at all.
 // Returns { byKey, status, notes } where status is:
 //   'ok'          — every enrichment source answered;
 //   'partial'     — some sources answered, some did not (notes say which);
@@ -98,21 +124,32 @@ export const Q = {
 // An issue with no teams/goals in the graph gets empty arrays AND the
 // top-level status/notes carry the honest caveat — never a silent green.
 export async function enrichIssues(issues, cloudId) {
+  // Nothing to enrich (no flagged issues): nothing failed, so 'ok'.
+  if (!issues || issues.length === 0) return { byKey: {}, status: 'ok', notes: [] };
   const byKey = {};
   const notes = [];
   let anyOk = false;
   let anyFail = false;
 
+  // Row cap: enrich at most MAX_ENRICH_ISSUES, and say so.
+  const capped = issues.slice(0, MAX_ENRICH_ISSUES);
+  if (issues.length > MAX_ENRICH_ISSUES) {
+    notes.push(`Only the first ${MAX_ENRICH_ISSUES} flagged issues were enriched for Teamwork Graph context (${issues.length} flagged in total).`);
+  }
+
   const assignees = new Map();
-  for (const issue of issues) {
+  for (const issue of capped) {
     byKey[issue.key] = { teams: [], goals: [] };
     if (issue.assignee && !assignees.has(issue.assignee)) assignees.set(issue.assignee, issue.assigneeName);
   }
 
-  // Owning team per assignee (needs only the accountId).
+  // Owning team per assignee (needs only the accountId), in parallel.
   const teamByAccount = new Map();
-  for (const [accountId] of assignees) {
+  const teamResults = await mapWithConcurrency([...assignees.keys()], TWG_CONCURRENCY, async (accountId) => {
     const r = await twgAll('userTeams', Q.userTeams, { userId: userAri(accountId) }, 'atlassianUserInTeams', 1);
+    return { accountId, r };
+  });
+  for (const { accountId, r } of teamResults) {
     if (r.ok) {
       anyOk = true;
       teamByAccount.set(accountId, r.nodes.map((t) => t.displayName));
@@ -122,20 +159,24 @@ export async function enrichIssues(issues, cloudId) {
       notes.push(`Owning team could not be read for one assignee: ${r.error}.`);
     }
   }
-  for (const issue of issues) {
+  for (const issue of capped) {
     if (issue.assignee) byKey[issue.key].teams = teamByAccount.get(issue.assignee) || [];
   }
 
-  // Goal alignment per issue (needs the work-item ARI, hence the cloudId).
+  // Goal alignment per issue (needs the work-item ARI, hence the cloudId),
+  // in parallel.
   if (!cloudId) {
     anyFail = true;
     notes.push('Goal alignment cannot be assessed: the site cloud id was not available to this app session.');
   } else {
-    for (const issue of issues) {
+    const goalResults = await mapWithConcurrency(capped, TWG_CONCURRENCY, async (issue) => {
       const r = await twgAll(
         'workItemGoals', Q.workItemGoals,
         { id: workItemAri(cloudId, issue.id) }, 'jiraWorkItemGoals', 1
       );
+      return { issue, r };
+    });
+    for (const { issue, r } of goalResults) {
       if (r.ok) {
         anyOk = true;
         byKey[issue.key].goals = r.nodes.map((g) => ({ name: g.name, url: g.url || null }));
