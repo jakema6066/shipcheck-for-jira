@@ -3,7 +3,7 @@
 // snapshot trigger. No LLM calls anywhere; every number comes from live
 // Jira data, Forge Storage, or (best-effort) Teamwork Graph enrichment.
 
-import Resolver from '@forge/resolver';
+import { makeResolver } from '@forge/resolver';
 import { scoreReadiness, issueRisk } from './scoring.js';
 import {
   asApp, asUser, getIssue, listIssuesInVersion, listVersions, resolveVersion,
@@ -55,80 +55,83 @@ function ctxOf(req) {
   return req?.context || {};
 }
 
-const resolver = new Resolver();
+// NOTE: do NOT use `import Resolver from '@forge/resolver'` + `new Resolver()`.
+// The Forge function bundler hands the default import the module namespace
+// object instead of the class, so module load dies with
+// "out_namespaceObject is not a constructor" on every invocation.
+// makeResolver (a named export) is the v2 API and works.
+export const handler = makeResolver({
+  getVersions: async ({ payload }) => {
+    const versions = await listVersions(asUser(), payload.projectKey);
+    return versions.map((v) => ({ id: String(v.id), name: v.name, released: !!v.released, startDate: v.startDate || null, releaseDate: v.releaseDate || null }));
+  },
 
-resolver.define('getVersions', async ({ payload }) => {
-  const versions = await listVersions(asUser(), payload.projectKey);
-  return versions.map((v) => ({ id: String(v.id), name: v.name, released: !!v.released, startDate: v.startDate || null, releaseDate: v.releaseDate || null }));
+  getReadiness: async (req) => {
+    const { projectKey, versionId, versionName } = req.payload;
+    return computeReadiness(asUser(), projectKey, { versionId, versionName }, { cloudId: ctxOf(req).cloudId, includeTwg: true });
+  },
+
+  getIssueRisk: async (req) => {
+    const { issueKey } = req.payload;
+    const caller = asUser();
+    const issue = await getIssue(caller, issueKey);
+    const version = (issue.fixVersions || [])[0] || null;
+    let allIssues = [issue];
+    let versionInfo = null;
+    let config = await getConfig(issueKey.split('-')[0]);
+    if (version) {
+      const projectKey = issueKey.split('-')[0];
+      versionInfo = await resolveVersion(caller, projectKey, { versionId: version.id });
+      allIssues = await listIssuesInVersion(caller, projectKey, version.id);
+      config = await getConfig(projectKey);
+    }
+    return issueRisk(issue, allIssues, {
+      issues: allIssues, config, version: versionInfo, now: Date.now(),
+    });
+  },
+
+  getConfig: async ({ payload }) => getConfig(payload.projectKey),
+  saveConfig: async ({ payload }) => saveConfig(payload.projectKey, payload.patch),
+
+  getChecklist: async ({ payload }) => getChecklist(payload.projectKey, payload.versionId),
+  toggleChecklist: async (req) => {
+    const { projectKey, versionId, itemId, done } = req.payload;
+    const items = await getChecklist(projectKey, versionId);
+    const accountId = ctxOf(req).accountId || null;
+    const next = items.map((it) => (it.id === itemId
+      ? { ...it, done: !!done, doneBy: done ? accountId : null, doneAt: done ? new Date().toISOString() : null }
+      : it));
+    await setChecklist(projectKey, versionId, next);
+    return next;
+  },
+
+  recordDecision: async (req) => {
+    const { projectKey, versionId, decision, note, score, band } = req.payload;
+    if (decision !== 'go' && decision !== 'no-go') throw new Error('decision must be "go" or "no-go".');
+    return recordDecision(projectKey, versionId, {
+      decision, note, score, band, accountId: ctxOf(req).accountId,
+    });
+  },
+  listDecisions: async ({ payload }) => listDecisions(payload.projectKey, payload.versionId),
+
+  getSnapshots: async ({ payload }) => listSnapshots(payload.projectKey, payload.versionId),
+  takeSnapshot: async (req) => {
+    const result = await computeReadiness(asUser(), req.payload.projectKey, { versionId: req.payload.versionId }, { includeTwg: false });
+    const today = new Date().toISOString().slice(0, 10);
+    return saveSnapshot(req.payload.projectKey, req.payload.versionId, {
+      date: today, score: result.score, band: result.band, issueCount: result.issueCount,
+      totalPenalty: result.totalPenalty,
+      checks: result.checks.map((c) => ({ id: c.id, count: c.count, penalty: c.penalty })),
+    });
+  },
+
+  seedDemo: async (req) => seedDemoRelease(req.payload.projectKey, ctxOf(req).accountId),
+  removeDemo: async ({ payload }) => removeDemoRelease(payload.projectKey),
+  getSeedStatus: async ({ payload }) => {
+    const record = await getSeedRecord(payload.projectKey);
+    return record ? { seeded: true, ...record } : { seeded: false };
+  },
 });
-
-resolver.define('getReadiness', async (req) => {
-  const { projectKey, versionId, versionName } = req.payload;
-  return computeReadiness(asUser(), projectKey, { versionId, versionName }, { cloudId: ctxOf(req).cloudId, includeTwg: true });
-});
-
-resolver.define('getIssueRisk', async (req) => {
-  const { issueKey } = req.payload;
-  const caller = asUser();
-  const issue = await getIssue(caller, issueKey);
-  const version = (issue.fixVersions || [])[0] || null;
-  let allIssues = [issue];
-  let versionInfo = null;
-  let config = await getConfig(issueKey.split('-')[0]);
-  if (version) {
-    const projectKey = issueKey.split('-')[0];
-    versionInfo = await resolveVersion(caller, projectKey, { versionId: version.id });
-    allIssues = await listIssuesInVersion(caller, projectKey, version.id);
-    config = await getConfig(projectKey);
-  }
-  return issueRisk(issue, allIssues, {
-    issues: allIssues, config, version: versionInfo, now: Date.now(),
-  });
-});
-
-resolver.define('getConfig', async ({ payload }) => getConfig(payload.projectKey));
-resolver.define('saveConfig', async ({ payload }) => saveConfig(payload.projectKey, payload.patch));
-
-resolver.define('getChecklist', async ({ payload }) => getChecklist(payload.projectKey, payload.versionId));
-resolver.define('toggleChecklist', async (req) => {
-  const { projectKey, versionId, itemId, done } = req.payload;
-  const items = await getChecklist(projectKey, versionId);
-  const accountId = ctxOf(req).accountId || null;
-  const next = items.map((it) => (it.id === itemId
-    ? { ...it, done: !!done, doneBy: done ? accountId : null, doneAt: done ? new Date().toISOString() : null }
-    : it));
-  await setChecklist(projectKey, versionId, next);
-  return next;
-});
-
-resolver.define('recordDecision', async (req) => {
-  const { projectKey, versionId, decision, note, score, band } = req.payload;
-  if (decision !== 'go' && decision !== 'no-go') throw new Error('decision must be "go" or "no-go".');
-  return recordDecision(projectKey, versionId, {
-    decision, note, score, band, accountId: ctxOf(req).accountId,
-  });
-});
-resolver.define('listDecisions', async ({ payload }) => listDecisions(payload.projectKey, payload.versionId));
-
-resolver.define('getSnapshots', async ({ payload }) => listSnapshots(payload.projectKey, payload.versionId));
-resolver.define('takeSnapshot', async ({ payload }) => {
-  const result = await computeReadiness(asUser(), payload.projectKey, { versionId: payload.versionId }, { includeTwg: false });
-  const today = new Date().toISOString().slice(0, 10);
-  return saveSnapshot(payload.projectKey, payload.versionId, {
-    date: today, score: result.score, band: result.band, issueCount: result.issueCount,
-    totalPenalty: result.totalPenalty,
-    checks: result.checks.map((c) => ({ id: c.id, count: c.count, penalty: c.penalty })),
-  });
-});
-
-resolver.define('seedDemo', async (req) => seedDemoRelease(req.payload.projectKey, ctxOf(req).accountId));
-resolver.define('removeDemo', async ({ payload }) => removeDemoRelease(payload.projectKey));
-resolver.define('getSeedStatus', async ({ payload }) => {
-  const record = await getSeedRecord(payload.projectKey);
-  return record ? { seeded: true, ...record } : { seeded: false };
-});
-
-export const handler = resolver.getDefinitions();
 
 // --- Rovo agent / MCP actions (GET only) -----------------------------------
 // Rovo passes the declared inputs plus context { accountId, cloudId,

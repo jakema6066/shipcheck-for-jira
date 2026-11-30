@@ -3,7 +3,7 @@
 // Writes exist only for the demo-data seeder (asUser, needs write:jira-work
 // and project admin). The daily snapshot trigger uses asApp.
 
-import api, { route } from '@forge/api';
+import { route, asUser as forgeAsUser, asApp as forgeAsApp } from '@forge/api';
 
 const FIELDS = 'summary,status,assignee,updated,created,duedate,labels,issuelinks,subtasks,fixVersions,issuetype,priority';
 
@@ -142,5 +142,5 @@ export async function deleteVersion(caller, versionId) {
   return jiraWrite(caller, `/rest/api/3/version/${encodeURIComponent(versionId)}`, 'DELETE');
 }
 
-export const asUser = () => api.asUser();
-export const asApp = () => api.asApp();
+export const asUser = () => forgeAsUser();
+export const asApp = () => forgeAsApp();

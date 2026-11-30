@@ -13,7 +13,7 @@
 //   viewing user, so results are permission-filtered to what they can see.
 // - This module never throws: every function answers { ok/status, ... }.
 
-import api from '@forge/api';
+import { asUser } from '@forge/api';
 
 const OP_PREFIX = 'shipcheck_';
 export const PAGE_SIZE = 25;
@@ -33,7 +33,7 @@ export async function twg(opName, query, variables) {
     let status = 0;
     let json = null;
     try {
-      const res = await api.asUser().requestTeamworkGraph(text, variables, operationName);
+      const res = await asUser().requestTeamworkGraph(text, variables, operationName);
       status = res.status;
       json = await res.json().catch(() => null);
     } catch (e) {
